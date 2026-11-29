@@ -1,3 +1,4 @@
+# Thin caller: the review logic and script live in syahrularifuddin/workflows.
 name: AI PR Review
 
 on:
@@ -15,46 +16,24 @@ on:
 
 permissions: {}
 
-# The repository settings must require both this status and CI. The default branch
-# must contain this workflow before an untrusted PR can trigger it.
-
 concurrency:
   group: ai-review-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
   review:
-    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
       pull-requests: write
       statuses: write
-    steps:
-      # This is the trusted default branch, never the untrusted PR checkout.
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - name: Create scoped GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.REVIEW_APP_ID }}
-          private-key: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
-          permission-contents: read
-          permission-pull-requests: write
-          permission-actions: read
-      - name: Review PR
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          STATUS_TOKEN: ${{ github.token }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://midas-stage.telkomdigital.id/karpathy' }}
-          LLM_MODEL: ${{ vars.LLM_MODEL || 'dpe/alias/deepseek-flash' }}
-          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
-          CI_WORKFLOW: ci.yml
-          REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ inputs.pr_number }}
-          EXPECTED_SHA: ${{ inputs.head_sha }}
-        run: node .github/scripts/llm-review.mjs
+    uses: syahrularifuddin/workflows/.github/workflows/ai-review.yml@main
+    with:
+      ci_workflow: ci.yml
+      ci_summary: backend rustfmt, clippy and cargo test; frontend typecheck and build
+      pr_number: ${{ inputs.pr_number }}
+      head_sha: ${{ inputs.head_sha }}
+    secrets:
+      REVIEW_APP_ID: ${{ secrets.REVIEW_APP_ID }}
+      REVIEW_APP_PRIVATE_KEY: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
