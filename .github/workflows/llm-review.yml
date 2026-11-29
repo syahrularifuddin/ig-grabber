@@ -33,4 +33,7 @@ jobs:
       ci_summary: backend rustfmt, clippy and cargo test; frontend typecheck and build
       pr_number: ${{ inputs.pr_number }}
       head_sha: ${{ inputs.head_sha }}
-    secrets: inherit
+    secrets:
+      REVIEW_APP_ID: ${{ secrets.REVIEW_APP_ID }}
+      REVIEW_APP_PRIVATE_KEY: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
