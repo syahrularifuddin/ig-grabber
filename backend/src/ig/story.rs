@@ -287,13 +287,19 @@ pub(super) async fn graphql(
 
         // A rejected fb_dtsg (expired, or minted for a rolled session) comes back
         // as HTTP 200 with a `for (;;);{"error":1357004,...}` envelope instead of
-        // JSON. Drop the cached token and retry once with a fresh one.
+        // JSON, or possibly as JSON with null `data`. Drop the cached token and
+        // retry once with a fresh one.
+        let body: Option<Value> = serde_json::from_str(&text).ok();
+        let stale = text.starts_with("for (;;);")
+            || body
+                .as_ref()
+                .is_some_and(|b| b["data"].is_null() && b["errors"].is_null());
+        if stale && !retried {
+            retried = true;
+            *state.fb_dtsg.lock().await = None;
+            continue;
+        }
         if let Some(envelope) = text.strip_prefix("for (;;);") {
-            if !retried {
-                retried = true;
-                *state.fb_dtsg.lock().await = None;
-                continue;
-            }
             let code = serde_json::from_str::<Value>(envelope)
                 .ok()
                 .and_then(|v| v["error"].as_i64())
@@ -302,12 +308,11 @@ pub(super) async fn graphql(
                 "Instagram rejected the graphql request (error {code}); try again soon"
             )));
         }
-        let body: Value = serde_json::from_str(&text).map_err(|_| {
-        ApiError::Upstream(
-            "Instagram answered graphql with a non-JSON response (blocked or rate-limited); try again soon"
-                .into(),
-        )
-    })?;
+        let body = body.ok_or_else(|| {
+            ApiError::Upstream(
+                "Instagram answered graphql with a non-JSON response; try again soon".into(),
+            )
+        })?;
 
         if let Some(msg) = body["errors"][0]["message"].as_str() {
             return Err(ApiError::Upstream(format!("graphql error: {msg}")));
