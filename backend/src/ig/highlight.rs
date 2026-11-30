@@ -58,16 +58,22 @@ pub async fn fetch_highlights(
     // profile loads the tray through this persisted graphql query instead.
     let tray = |body: &Value| body["data"]["highlights"]["edges"].as_array().cloned();
     let variables = format!(r#"{{"user_id":"{}"}}"#, prof.user_id);
-    let edges = tray(
-        &story::graphql(
+    let run = || {
+        story::graphql(
             state,
             &http,
             "PolarisProfileStoryHighlightsTrayContentQuery",
             "26970053832668570",
             &variables,
         )
-        .await?,
-    );
+    };
+    let mut edges = tray(&run().await?);
+    // A missing connection usually means the cached fb_dtsg expired —
+    // refresh it once and retry.
+    if edges.is_none() {
+        *state.fb_dtsg.lock().await = None;
+        edges = tray(&run().await?);
+    }
 
     // ponytail: first page only (Instagram serves 100); follow page_info.end_cursor if someone has more.
     let highlights = edges

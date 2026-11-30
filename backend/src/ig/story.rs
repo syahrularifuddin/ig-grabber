@@ -107,7 +107,14 @@ pub async fn fetch_stories(
         ));
     }
 
-    let items = stories_items(state, &http, &prof.user_id).await?;
+    let mut items = stories_items(state, &http, &prof.user_id).await?;
+
+    // An absent items array usually means the cached fb_dtsg expired —
+    // refresh it once and retry before reporting "no stories".
+    if items.is_none() {
+        *state.fb_dtsg.lock().await = None;
+        items = stories_items(state, &http, &prof.user_id).await?;
+    }
 
     let Some(items) = items else {
         return Ok(StoryResponse {
@@ -287,19 +294,13 @@ pub(super) async fn graphql(
 
         // A rejected fb_dtsg (expired, or minted for a rolled session) comes back
         // as HTTP 200 with a `for (;;);{"error":1357004,...}` envelope instead of
-        // JSON, or possibly as JSON with null `data`. Drop the cached token and
-        // retry once with a fresh one.
-        let body: Option<Value> = serde_json::from_str(&text).ok();
-        let stale = text.starts_with("for (;;);")
-            || body
-                .as_ref()
-                .is_some_and(|b| b["data"].is_null() && b["errors"].is_null());
-        if stale && !retried {
-            retried = true;
-            *state.fb_dtsg.lock().await = None;
-            continue;
-        }
+        // JSON. Drop the cached token and retry once with a fresh one.
         if let Some(envelope) = text.strip_prefix("for (;;);") {
+            if !retried {
+                retried = true;
+                *state.fb_dtsg.lock().await = None;
+                continue;
+            }
             let code = serde_json::from_str::<Value>(envelope)
                 .ok()
                 .and_then(|v| v["error"].as_i64())
@@ -308,7 +309,7 @@ pub(super) async fn graphql(
                 "Instagram rejected the graphql request (error {code}); try again soon"
             )));
         }
-        let body = body.ok_or_else(|| {
+        let body: Value = serde_json::from_str(&text).map_err(|_| {
             ApiError::Upstream(
                 "Instagram answered graphql with a non-JSON response; try again soon".into(),
             )
