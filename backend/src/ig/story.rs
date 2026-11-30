@@ -296,15 +296,15 @@ pub(super) async fn graphql(
         // as HTTP 200 with a `for (;;);{"error":1357004,...}` envelope instead of
         // JSON. Drop the cached token and retry once with a fresh one.
         if let Some(envelope) = text.strip_prefix("for (;;);") {
-            if !retried {
-                retried = true;
-                *state.fb_dtsg.lock().await = None;
-                continue;
-            }
             let code = serde_json::from_str::<Value>(envelope)
                 .ok()
                 .and_then(|v| v["error"].as_i64())
                 .unwrap_or_default();
+            if code == 1357004 && !retried {
+                retried = true;
+                *state.fb_dtsg.lock().await = None;
+                continue;
+            }
             return Err(ApiError::Upstream(format!(
                 "Instagram rejected the graphql request (error {code}); try again soon"
             )));
