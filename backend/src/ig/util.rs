@@ -157,6 +157,8 @@ pub fn value_to_string(v: &Value) -> Option<String> {
 }
 
 /// Pick the highest-resolution URL from an array of `{url,width,height}` candidates.
+/// Ranks by pixel area, not width: reel covers ship a 1080x1920 original next to
+/// a 1080x1080 grid crop, and a width-only tie can land on the square crop.
 pub fn best_candidate(v: &Value) -> Option<(String, Option<u32>, Option<u32>)> {
     v.as_array()?
         .iter()
@@ -164,9 +166,10 @@ pub fn best_candidate(v: &Value) -> Option<(String, Option<u32>, Option<u32>)> {
             let url = c["url"].as_str()?.to_string();
             let w = c["width"].as_u64().map(|x| x as u32);
             let h = c["height"].as_u64().map(|x| x as u32);
-            Some((w.unwrap_or(0), url, w, h))
+            let area = u64::from(w.unwrap_or(0)) * u64::from(h.unwrap_or(1));
+            Some((area, url, w, h))
         })
-        .max_by_key(|(w, ..)| *w)
+        .max_by_key(|(area, ..)| *area)
         .map(|(_, url, w, h)| (url, w, h))
 }
 
@@ -215,4 +218,20 @@ pub fn shortcode_to_pk(shortcode: &str) -> Option<u64> {
         id = id.checked_mul(64)?.checked_add(v)?;
     }
     Some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn best_candidate_prefers_full_reel_cover_over_square_crop() {
+        let v = json!([
+            {"url": "full.jpg", "width": 1080, "height": 1920},
+            {"url": "square.jpg", "width": 1080, "height": 1080},
+            {"url": "small.jpg", "width": 640, "height": 1137}
+        ]);
+        assert_eq!(best_candidate(&v).unwrap().0, "full.jpg");
+    }
 }

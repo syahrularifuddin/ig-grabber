@@ -219,8 +219,8 @@ fn media_item_from_raw(node: &Value) -> Option<MediaItem> {
     let video_url = node["video_url"].as_str().map(str::to_string);
     let image_url = node["display_url"]
         .as_str()
-        .or_else(|| node["image_versions2"]["candidates"][0]["url"].as_str())
-        .map(str::to_string);
+        .map(str::to_string)
+        .or_else(|| best_candidate(&node["image_versions2"]["candidates"]).map(|(u, _, _)| u));
     let is_video = node["is_video"].as_bool().unwrap_or(false) || video_url.is_some();
 
     let (kind, url, thumbnail_url) = if is_video {
