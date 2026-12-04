@@ -47,7 +47,7 @@ pub fn reset_cooldown() {
 }
 
 /// Stamps `LAST_WALK_END` when dropped: on success, error, or a client that
-/// disconnects mid-walk.
+/// disconnects mid-lookup.
 struct WalkStamp;
 impl Drop for WalkStamp {
     fn drop(&mut self) {
@@ -78,6 +78,8 @@ pub async fn fetch_non_followers(
             wait.as_secs() + 1
         )));
     }
+    // From here on every exit, including errors, starts the cooldown.
+    let _stamp = WalkStamp;
     let s = state.session.read().expect("session lock poisoned").clone();
     let app = match session_override {
         Some(sid) => SessionState::app_client(sid),
@@ -107,7 +109,6 @@ pub async fn fetch_non_followers(
     let counts = fetch_counts(&state.http, &prof.username).await;
     let id = prof.user_id.as_str();
 
-    let _stamp = WalkStamp;
     let roll = session_override.is_none();
 
     let (following, cut1) =
@@ -320,7 +321,8 @@ fn parse_counts(desc: &str) -> Option<(u64, u64)> {
         let step = mult / 10f64.powi(decimals as i32);
         Some((digits.parse::<f64>().ok()? * mult + step - 1.0).round() as u64)
     };
-    Some((count_before(" Followers")?, count_before(" Following")?))
+    // " Follower" also matches the plural; "1 Follower" is singular.
+    Some((count_before(" Follower")?, count_before(" Following")?))
 }
 
 fn parse_users(body: &Value) -> Vec<FollowUser> {
@@ -427,6 +429,10 @@ mod tests {
         assert_eq!(
             parse_counts("1.2K Followers, 12K Following, 3 Posts"),
             Some((1_299, 12_999))
+        );
+        assert_eq!(
+            parse_counts("1 Follower, 0 Following, 0 Posts"),
+            Some((1, 0))
         );
         assert_eq!(parse_counts("no counts here"), None);
     }

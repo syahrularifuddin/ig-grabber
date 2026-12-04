@@ -121,10 +121,21 @@ async fn update_session(
             "Instagram rejected this sessionid — copy a fresh one from a logged-in browser".into(),
         ));
     }
+    let changed = state
+        .session
+        .read()
+        .expect("session lock poisoned")
+        .session_id
+        .as_deref()
+        != Some(sid);
     state.set_session(sid);
     // Re-scrape the graphql token under the new session.
     *state.fb_dtsg.lock().await = None;
-    friendship::reset_cooldown();
+    // Only a genuinely new cookie lifts the follower-lookup cooldown;
+    // re-posting the same one must not become a way around it.
+    if changed {
+        friendship::reset_cooldown();
+    }
     tracing::info!("session renewed via API");
     Ok(Json(SessionStatus {
         configured: true,
