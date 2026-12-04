@@ -78,8 +78,6 @@ pub async fn fetch_non_followers(
             wait.as_secs() + 1
         )));
     }
-    // From here on every exit, including errors, starts the cooldown.
-    let _stamp = WalkStamp;
     let s = state.session.read().expect("session lock poisoned").clone();
     let app = match session_override {
         Some(sid) => SessionState::app_client(sid),
@@ -95,6 +93,9 @@ pub async fn fetch_non_followers(
         Some(sid) => build_client(None, Some(sid)),
         None => s.authed_http.clone(),
     };
+    // From the first Instagram request on, every exit (errors included)
+    // starts the cooldown. Requests rejected before this never touch Instagram.
+    let _stamp = WalkStamp;
 
     state.pace_authed().await;
     let prof = match profile::fetch_profile_search(&app, username).await {
