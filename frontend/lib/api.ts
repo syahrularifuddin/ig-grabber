@@ -75,6 +75,25 @@ export interface HighlightResponse {
   items: StoryItem[];
 }
 
+export interface FollowUser {
+  username: string;
+  full_name?: string;
+  profile_pic_url?: string;
+  is_verified: boolean;
+}
+
+export interface NonFollowersResponse {
+  username: string;
+  following_count: number;
+  followers_count: number;
+  /** Counts shown on the profile. */
+  following_expected?: number;
+  followers_expected?: number;
+  /** A list was not read fully; results may include false positives. */
+  truncated: boolean;
+  not_following_back: FollowUser[];
+}
+
 export interface SessionStatus {
   /** Whether IG_SESSIONID is configured in the backend. */
   configured: boolean;
@@ -142,8 +161,11 @@ export function parseUrl(raw: string): ParsedInput | null {
   return null;
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  const res = await fetch(path, { headers: { accept: "application/json" } });
+export async function apiGet<T>(
+  path: string,
+  headers: Record<string, string> = {},
+): Promise<T> {
+  const res = await fetch(path, { headers: { accept: "application/json", ...headers } });
   let data: unknown = null;
   try {
     data = await res.json();

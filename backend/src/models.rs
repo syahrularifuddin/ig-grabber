@@ -115,3 +115,28 @@ pub struct SessionStatus {
     /// Whether Instagram currently accepts the cookie.
     pub valid: bool,
 }
+
+#[derive(Debug, Serialize)]
+pub struct FollowUser {
+    pub username: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_pic_url: Option<String>,
+    pub is_verified: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NonFollowersResponse {
+    pub username: String,
+    pub following_count: usize,
+    pub followers_count: usize,
+    /// Counts shown on the profile, to compare against what was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub following_expected: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub followers_expected: Option<u64>,
+    /// True when a list was not read fully — results may include false positives.
+    pub truncated: bool,
+    pub not_following_back: Vec<FollowUser>,
+}

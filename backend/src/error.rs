@@ -9,6 +9,8 @@ pub enum ApiError {
     BadRequest(String),
     Unauthorized(String),
     Upstream(String),
+    /// Another long-running lookup holds the slot.
+    Busy(String),
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
@@ -20,6 +22,7 @@ impl IntoResponse for ApiError {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             ApiError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
             ApiError::Upstream(m) => (StatusCode::BAD_GATEWAY, m),
+            ApiError::Busy(m) => (StatusCode::TOO_MANY_REQUESTS, m),
         };
         (status, Json(json!({ "error": message }))).into_response()
     }

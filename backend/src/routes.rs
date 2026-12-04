@@ -10,10 +10,10 @@ use serde_json::json;
 use crate::config::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::ig::util::{sanitize_username, valid_shortcode};
-use crate::ig::{highlight, post, profile, story};
+use crate::ig::{friendship, highlight, post, profile, story};
 use crate::models::{
-    HighlightResponse, HighlightsResponse, PostResponse, ProfileResponse, SessionStatus,
-    StoryResponse,
+    HighlightResponse, HighlightsResponse, NonFollowersResponse, PostResponse, ProfileResponse,
+    SessionStatus, StoryResponse,
 };
 
 pub fn router() -> Router<AppState> {
@@ -24,6 +24,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/stories/{username}", get(get_stories))
         .route("/api/highlights/{username}", get(get_highlights))
         .route("/api/highlights/id/{highlight_id}", get(get_highlight))
+        .route("/api/non-followers/{username}", get(get_non_followers))
         .route("/api/session", get(get_session).post(update_session))
         .route("/download", get(download))
 }
@@ -37,6 +38,7 @@ async fn index() -> impl IntoResponse {
             "GET /api/stories/{username}",
             "GET /api/highlights/{username}",
             "GET /api/highlights/id/{highlight_id}",
+            "GET /api/non-followers/{username}",
             "GET /download?url=<cdn-url>&filename=<name>",
             "GET /health"
         ]
@@ -119,9 +121,21 @@ async fn update_session(
             "Instagram rejected this sessionid — copy a fresh one from a logged-in browser".into(),
         ));
     }
+    let changed = state
+        .session
+        .read()
+        .expect("session lock poisoned")
+        .session_id
+        .as_deref()
+        != Some(sid);
     state.set_session(sid);
     // Re-scrape the graphql token under the new session.
     *state.fb_dtsg.lock().await = None;
+    // Only a genuinely new cookie lifts the follower-lookup cooldown;
+    // re-posting the same one must not become a way around it.
+    if changed {
+        friendship::reset_cooldown();
+    }
     tracing::info!("session renewed via API");
     Ok(Json(SessionStatus {
         configured: true,
@@ -198,6 +212,72 @@ async fn get_highlight(
     Ok(Json(
         highlight::fetch_highlight(&state, &highlight_id, session).await?,
     ))
+}
+
+async fn get_non_followers(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<NonFollowersResponse>> {
+    check_lookup_token(
+        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
+        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
+    )?;
+    let username = sanitize_username(&username)
+        .ok_or_else(|| ApiError::BadRequest("invalid username".into()))?;
+    let session = headers.get("x-session-id").and_then(|v| v.to_str().ok());
+    tracing::info!(username, "non-followers request");
+    Ok(Json(
+        friendship::fetch_non_followers(&state, &username, session).await?,
+    ))
+}
+
+/// Follower lookups spend minutes of paced requests on the shared session
+/// account, so they need the `LOOKUP_TOKEN` shared secret. Unset means the
+/// feature is off: a public deploy is never open by accident.
+fn check_lookup_token(configured: Option<&str>, given: Option<&str>) -> ApiResult<()> {
+    let Some(token) = configured.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Err(ApiError::Unauthorized(
+            "follower lookups are disabled on this server — set LOOKUP_TOKEN in backend/.env"
+                .into(),
+        ));
+    };
+    // Constant-time compare: don't leak the token through response timing.
+    let given = given.unwrap_or("").trim().as_bytes();
+    let same = given.len() == token.len()
+        && given
+            .iter()
+            .zip(token.as_bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if same {
+        Ok(())
+    } else {
+        Err(ApiError::Unauthorized(
+            "missing or wrong lookup token — enter the LOOKUP_TOKEN from the server's .env".into(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_token_gate() {
+        assert!(
+            check_lookup_token(None, Some("x")).is_err(),
+            "unset = disabled"
+        );
+        assert!(
+            check_lookup_token(Some("  "), Some("")).is_err(),
+            "blank = disabled"
+        );
+        assert!(check_lookup_token(Some("s3cret"), None).is_err());
+        assert!(check_lookup_token(Some("s3cret"), Some("s3cre")).is_err());
+        assert!(check_lookup_token(Some("s3cret"), Some("s3crex")).is_err());
+        assert!(check_lookup_token(Some("s3cret"), Some(" s3cret ")).is_ok());
+    }
 }
 
 #[derive(Deserialize)]
