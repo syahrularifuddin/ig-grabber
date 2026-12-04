@@ -75,6 +75,25 @@ export interface HighlightResponse {
   items: StoryItem[];
 }
 
+export interface FollowUser {
+  username: string;
+  full_name?: string;
+  profile_pic_url?: string;
+  is_verified: boolean;
+}
+
+export interface NonFollowersResponse {
+  username: string;
+  following_count: number;
+  followers_count: number;
+  /** Counts shown on the profile. */
+  following_expected?: number;
+  followers_expected?: number;
+  /** A list was not read fully; results may include false positives. */
+  truncated: boolean;
+  not_following_back: FollowUser[];
+}
+
 export interface SessionStatus {
   /** Whether IG_SESSIONID is configured in the backend. */
   configured: boolean;

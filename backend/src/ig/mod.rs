@@ -1,3 +1,4 @@
+pub mod friendship;
 pub mod highlight;
 pub mod post;
 pub mod profile;

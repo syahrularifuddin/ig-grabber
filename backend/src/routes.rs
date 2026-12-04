@@ -10,10 +10,10 @@ use serde_json::json;
 use crate::config::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::ig::util::{sanitize_username, valid_shortcode};
-use crate::ig::{highlight, post, profile, story};
+use crate::ig::{friendship, highlight, post, profile, story};
 use crate::models::{
-    HighlightResponse, HighlightsResponse, PostResponse, ProfileResponse, SessionStatus,
-    StoryResponse,
+    HighlightResponse, HighlightsResponse, NonFollowersResponse, PostResponse, ProfileResponse,
+    SessionStatus, StoryResponse,
 };
 
 pub fn router() -> Router<AppState> {
@@ -24,6 +24,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/stories/{username}", get(get_stories))
         .route("/api/highlights/{username}", get(get_highlights))
         .route("/api/highlights/id/{highlight_id}", get(get_highlight))
+        .route("/api/non-followers/{username}", get(get_non_followers))
         .route("/api/session", get(get_session).post(update_session))
         .route("/download", get(download))
 }
@@ -37,6 +38,7 @@ async fn index() -> impl IntoResponse {
             "GET /api/stories/{username}",
             "GET /api/highlights/{username}",
             "GET /api/highlights/id/{highlight_id}",
+            "GET /api/non-followers/{username}",
             "GET /download?url=<cdn-url>&filename=<name>",
             "GET /health"
         ]
@@ -197,6 +199,20 @@ async fn get_highlight(
     tracing::info!(highlight_id, "highlight request");
     Ok(Json(
         highlight::fetch_highlight(&state, &highlight_id, session).await?,
+    ))
+}
+
+async fn get_non_followers(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<NonFollowersResponse>> {
+    let username = sanitize_username(&username)
+        .ok_or_else(|| ApiError::BadRequest("invalid username".into()))?;
+    let session = headers.get("x-session-id").and_then(|v| v.to_str().ok());
+    tracing::info!(username, "non-followers request");
+    Ok(Json(
+        friendship::fetch_non_followers(&state, &username, session).await?,
     ))
 }
 

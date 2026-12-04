@@ -644,6 +644,23 @@ code {
   font-weight: 700;
 }
 
+.follow-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.follow-list .full-name {
+  color: var(--muted);
+  font-weight: 400;
+  margin-top: 0;
+}
+
+.follow-list .author-name {
+  color: var(--fg);
+  text-decoration: none;
+}
+
 /* ---------- Highlights ---------- */
 
 .highlight-head {

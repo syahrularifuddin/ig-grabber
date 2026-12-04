@@ -15,6 +15,7 @@ import {
   type HighlightSummary,
   type HighlightsResponse,
   type MediaItem,
+  type NonFollowersResponse,
   type PostResponse,
   type ProfileResponse,
   type SessionStatus,
@@ -22,7 +23,7 @@ import {
   type StoryResponse,
 } from "@/lib/api";
 
-type Tab = "reels" | "photos" | "profile" | "story" | "highlights";
+type Tab = "reels" | "photos" | "profile" | "story" | "highlights" | "nonfollowers";
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "reels", label: "Reels", icon: <IconClapperboard /> },
@@ -30,6 +31,7 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "profile", label: "Profile Picture", icon: <IconUser /> },
   { id: "story", label: "Story", icon: <IconClock /> },
   { id: "highlights", label: "Highlights", icon: <IconBookmark /> },
+  { id: "nonfollowers", label: "Not Following Back", icon: <IconUserX /> },
 ];
 
 const PLACEHOLDERS: Record<Tab, string> = {
@@ -38,6 +40,7 @@ const PLACEHOLDERS: Record<Tab, string> = {
   profile: "Enter a username or profile URL (e.g. nasa)",
   story: "Enter a username to fetch their active stories",
   highlights: "Enter a username or paste a highlight URL (instagram.com/stories/highlights/…)",
+  nonfollowers: "Enter a username to see who they follow that doesn't follow back",
 };
 
 const POST_HINT: Record<"reels" | "photos", string> = {
@@ -61,6 +64,7 @@ export default function Home() {
   const [story, setStory] = useState<StoryResponse | null>(null);
   const [highlights, setHighlights] = useState<HighlightsResponse | null>(null);
   const [highlight, setHighlight] = useState<HighlightResponse | null>(null);
+  const [nonFollowers, setNonFollowers] = useState<NonFollowersResponse | null>(null);
   const [session, setSession] = useState<SessionStatus | null>(null);
   const [sessionPanel, setSessionPanel] = useState(false);
   const [sidInput, setSidInput] = useState("");
@@ -98,7 +102,11 @@ export default function Home() {
     const parsed = parseUrl(raw);
     // The URL wins over the active tab so pasting any link just works.
     const target: Tab =
-      parsed?.type === "highlight" ? "highlights" : (parsed?.type ?? tab);
+      parsed?.type === "highlight"
+        ? "highlights"
+        : parsed?.type === "profile" && tab === "nonfollowers"
+          ? "nonfollowers"
+          : (parsed?.type ?? tab);
 
     setError(null);
     setLoading(true);
@@ -116,6 +124,15 @@ export default function Home() {
           parsed?.type === "profile" ? parsed.username : bareUsername(raw);
         if (!username) throw new Error("Enter a profile username or URL.");
         setProfile(await apiGet<ProfileResponse>(`/api/profile/${encodeURIComponent(username)}`));
+      } else if (target === "nonfollowers") {
+        const username =
+          parsed?.type === "profile" ? parsed.username : bareUsername(raw);
+        if (!username) throw new Error("Enter a username to check.");
+        setNonFollowers(
+          await apiGet<NonFollowersResponse>(
+            `/api/non-followers/${encodeURIComponent(username)}`,
+          ),
+        );
       } else if (target === "highlights") {
         if (parsed?.type === "highlight") {
           setHighlights(null);
@@ -531,6 +548,57 @@ export default function Home() {
         </section>
       )}
 
+      {tab === "nonfollowers" && nonFollowers && (
+        <section className="result">
+          <h3 className="result-title">
+            {nonFollowers.not_following_back.length} of {nonFollowers.following_count} followed
+            account(s) don&apos;t follow @{nonFollowers.username} back
+          </h3>
+          {nonFollowers.truncated && (
+            <div className="notice">
+              Instagram didn&apos;t return the full lists: read {nonFollowers.followers_count}
+              {nonFollowers.followers_expected != null && ` of ${nonFollowers.followers_expected}`}{" "}
+              followers and {nonFollowers.following_count}
+              {nonFollowers.following_expected != null && ` of ${nonFollowers.following_expected}`}{" "}
+              following.
+              {nonFollowers.followers_expected != null &&
+                nonFollowers.followers_expected > nonFollowers.followers_count &&
+                ` Up to ${nonFollowers.followers_expected - nonFollowers.followers_count} account(s) below may actually follow back.`}
+              {nonFollowers.following_expected != null &&
+                nonFollowers.following_expected > nonFollowers.following_count &&
+                ` ${nonFollowers.following_expected - nonFollowers.following_count} followed account(s) were never listed by Instagram and weren't checked.`}
+            </div>
+          )}
+          {nonFollowers.not_following_back.length === 0 ? (
+            <div className="empty">Everyone @{nonFollowers.username} follows follows back.</div>
+          ) : (
+            <ul className="follow-list">
+              {nonFollowers.not_following_back.map((u) => (
+                <li key={u.username} className="author-row">
+                  {u.profile_pic_url && (
+                    <img className="avatar-sm" src={proxyImg(u.profile_pic_url)} alt="" loading="lazy" />
+                  )}
+                  <a
+                    className="author-name"
+                    href={`https://www.instagram.com/${u.username}/`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    @{u.username}
+                  </a>
+                  {u.is_verified && (
+                    <span className="verified" title="Verified">
+                      <IconBadgeCheck />
+                    </span>
+                  )}
+                  {u.full_name && <span className="full-name">{u.full_name}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       <footer className="footer">
         Downloads publicly available media — for personal use. Respect creators&apos; copyright
         and Instagram&apos;s terms of service.
@@ -814,6 +882,17 @@ function IconUser() {
     <Svg>
       <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
       <circle cx="12" cy="7" r="4" />
+    </Svg>
+  );
+}
+
+function IconUserX() {
+  return (
+    <Svg>
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <line x1="17" x2="22" y1="8" y2="13" />
+      <line x1="22" x2="17" y1="8" y2="13" />
     </Svg>
   );
 }
