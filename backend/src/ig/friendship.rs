@@ -24,9 +24,11 @@ const MAX_WALKS: usize = 8;
 /// accounts Instagram never lists (hidden or deactivated).
 const STALL_WALKS: usize = 2;
 
-/// Wall-clock budget for one lookup, kept under the frontend proxy's 10 min
-/// timeout. Walks stop when it runs out and the result is marked truncated.
-const DEADLINE: Duration = Duration::from_secs(5 * 60);
+/// Wall-clock budget per list (two lists: 5 min per lookup, under the
+/// frontend proxy's 10 min timeout). Re-walks stop when it runs out and the
+/// result is marked truncated. One walk is at most `MAX_PAGES` paced requests
+/// (~60s), so a list's first walk always finishes inside its budget.
+const LIST_BUDGET: Duration = Duration::from_secs(150);
 
 /// One lookup at a time: each runs ~100+ paced session requests, and
 /// overlapping lookups would multiply the load on the burner account.
@@ -100,12 +102,9 @@ pub async fn fetch_non_followers(
     let id = prof.user_id.as_str();
 
     let _stamp = WalkStamp;
-    let deadline = Instant::now() + DEADLINE;
 
-    let (following, cut1) =
-        fetch_full(state, &web, id, "following", counts.map(|c| c.1), deadline).await?;
-    let (followers, cut2) =
-        fetch_full(state, &web, id, "followers", counts.map(|c| c.0), deadline).await?;
+    let (following, cut1) = fetch_full(state, &web, id, "following", counts.map(|c| c.1)).await?;
+    let (followers, cut2) = fetch_full(state, &web, id, "followers", counts.map(|c| c.0)).await?;
 
     if let Some((n_followers, n_following)) = counts {
         for (kind, got, want, cut) in [
@@ -175,8 +174,8 @@ async fn fetch_full(
     user_id: &str,
     kind: &str,
     want: Option<u64>,
-    deadline: Instant,
 ) -> ApiResult<(Vec<FollowUser>, bool)> {
+    let deadline = Instant::now() + LIST_BUDGET;
     let mut all = Vec::new();
     let mut capped = false;
     let mut stalled = 0;

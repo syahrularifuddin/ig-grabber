@@ -570,7 +570,11 @@ export default function Home() {
             </div>
           )}
           {nonFollowers.not_following_back.length === 0 ? (
-            <div className="empty">Everyone @{nonFollowers.username} follows follows back.</div>
+            <div className="empty">
+              {nonFollowers.truncated
+                ? "No non-followers found among the accounts read, but the lists are incomplete — this isn't a definitive result."
+                : `Everyone @${nonFollowers.username} follows follows back.`}
+            </div>
           ) : (
             <ul className="follow-list">
               {nonFollowers.not_following_back.map((u) => (
