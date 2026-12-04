@@ -167,3 +167,7 @@ All `/download` requests are restricted to Instagram CDN hosts (`*.cdninstagram.
   some networks/IPs get rate-limited. The UI surfaces those errors verbatim.
 - Stories and highlights always require the `sessionid` cookie, by Instagram's design.
   Highlight downloads are covered by the same personal-use/copyright caveat.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
