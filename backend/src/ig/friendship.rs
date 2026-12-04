@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -23,6 +24,14 @@ const MAX_WALKS: usize = 8;
 /// accounts Instagram never lists (hidden or deactivated).
 const STALL_WALKS: usize = 2;
 
+/// Wall-clock budget for one lookup, kept under the frontend proxy's 10 min
+/// timeout. Walks stop when it runs out and the result is marked truncated.
+const DEADLINE: Duration = Duration::from_secs(5 * 60);
+
+/// One lookup at a time: each runs ~100+ paced session requests, and
+/// overlapping lookups would multiply the load on the burner account.
+static LOOKUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Accounts `username` follows that do not follow `username` back. Needs a
 /// session, and the target must be public or followed by the session account.
 ///
@@ -36,6 +45,10 @@ pub async fn fetch_non_followers(
     username: &str,
     session_override: Option<&str>,
 ) -> ApiResult<NonFollowersResponse> {
+    let _guard = LOOKUP.try_lock().map_err(|_| {
+        ApiError::Busy("another follower lookup is running — try again in a few minutes".into())
+    })?;
+    let deadline = Instant::now() + DEADLINE;
     let s = state.session.read().expect("session lock poisoned").clone();
     let app = match session_override {
         Some(sid) => SessionState::app_client(sid),
@@ -47,25 +60,28 @@ pub async fn fetch_non_followers(
         }
     };
 
+    let web = match session_override {
+        Some(sid) => build_client(None, Some(sid)),
+        None => s.authed_http.clone(),
+    };
+
     state.pace_authed().await;
     let prof = match profile::fetch_profile_search(&app, username).await {
         Ok(p) => p,
-        Err(_) => profile::fetch_profile(&s.authed_http, username).await?,
+        Err(_) => profile::fetch_profile(&web, username).await?,
     };
     if prof.user_id.is_empty() {
         return Err(ApiError::Upstream(
             "could not resolve the user id — try again shortly".into(),
         ));
     }
-    let web = match session_override {
-        Some(sid) => build_client(None, Some(sid)),
-        None => s.authed_http.clone(),
-    };
     let counts = fetch_counts(&state.http, &prof.username).await;
     let id = prof.user_id.as_str();
 
-    let (following, cut1) = fetch_full(state, &web, id, "following", counts.map(|c| c.1)).await?;
-    let (followers, cut2) = fetch_full(state, &web, id, "followers", counts.map(|c| c.0)).await?;
+    let (following, cut1) =
+        fetch_full(state, &web, id, "following", counts.map(|c| c.1), deadline).await?;
+    let (followers, cut2) =
+        fetch_full(state, &web, id, "followers", counts.map(|c| c.0), deadline).await?;
 
     // Instagram answers `status: ok` with empty lists when it hides them from
     // the viewer (private account not followed by the session account).
@@ -85,9 +101,11 @@ pub async fn fetch_non_followers(
 
     // Walks that never reached the profile count leave gaps: a follower
     // Instagram skipped every time shows up here as a false "not following back".
+    // Without the counts, completeness cannot be confirmed at all.
     let short = |got: usize, want: Option<u64>| want.is_some_and(|n| (got as u64) < n);
     let truncated = cut1
         || cut2
+        || counts.is_none()
         || short(following.len(), counts.map(|c| c.1))
         || short(followers.len(), counts.map(|c| c.0));
 
@@ -104,22 +122,28 @@ pub async fn fetch_non_followers(
 
 /// Union up to `MAX_WALKS` walks of a list until it reaches `want` users or
 /// stops growing.
-/// Returns the users and whether the page cap cut any walk short.
+/// Returns the users and whether the page cap or the deadline cut it short.
 async fn fetch_full(
     state: &AppState,
     http: &wreq::Client,
     user_id: &str,
     kind: &str,
     want: Option<u64>,
+    deadline: Instant,
 ) -> ApiResult<(Vec<FollowUser>, bool)> {
     let mut all = Vec::new();
     let mut capped = false;
     let mut stalled = 0;
     for walk in 0..MAX_WALKS {
-        let (page, cut) = fetch_list(state, http, user_id, kind).await?;
+        let (page, cut) = fetch_list(state, http, user_id, kind, deadline).await?;
         capped |= cut;
         // Empty walk = list hidden; another walk will not change that.
         if page.is_empty() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            union_into(&mut all, page);
+            capped = true;
             break;
         }
         let before = all.len();
@@ -166,17 +190,21 @@ async fn get_page(
 }
 
 /// One walk of a paginated friendship list, deduplicated. Returns the users and
-/// whether the page cap cut it short. Uses the web API: the app API answers
+/// whether the page cap or the deadline cut it short. Uses the web API: the app API answers
 /// these with empty lists.
 async fn fetch_list(
     state: &AppState,
     http: &wreq::Client,
     user_id: &str,
     kind: &str,
+    deadline: Instant,
 ) -> ApiResult<(Vec<FollowUser>, bool)> {
     let mut users = Vec::new();
     let mut max_id: Option<String> = None;
     for _ in 0..MAX_PAGES {
+        if Instant::now() >= deadline {
+            return Ok((users, true));
+        }
         let mut url = format!(
             "https://www.instagram.com/api/v1/friendships/{user_id}/{kind}/?count=200&search_surface=follow_list_page"
         );
