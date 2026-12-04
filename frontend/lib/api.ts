@@ -161,8 +161,11 @@ export function parseUrl(raw: string): ParsedInput | null {
   return null;
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  const res = await fetch(path, { headers: { accept: "application/json" } });
+export async function apiGet<T>(
+  path: string,
+  headers: Record<string, string> = {},
+): Promise<T> {
+  const res = await fetch(path, { headers: { accept: "application/json", ...headers } });
   let data: unknown = null;
   try {
     data = await res.json();

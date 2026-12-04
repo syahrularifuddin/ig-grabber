@@ -219,6 +219,10 @@ async fn get_non_followers(
     Path(username): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult<Json<NonFollowersResponse>> {
+    check_lookup_token(
+        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
+        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
+    )?;
     let username = sanitize_username(&username)
         .ok_or_else(|| ApiError::BadRequest("invalid username".into()))?;
     let session = headers.get("x-session-id").and_then(|v| v.to_str().ok());
@@ -226,6 +230,54 @@ async fn get_non_followers(
     Ok(Json(
         friendship::fetch_non_followers(&state, &username, session).await?,
     ))
+}
+
+/// Follower lookups spend minutes of paced requests on the shared session
+/// account, so they need the `LOOKUP_TOKEN` shared secret. Unset means the
+/// feature is off: a public deploy is never open by accident.
+fn check_lookup_token(configured: Option<&str>, given: Option<&str>) -> ApiResult<()> {
+    let Some(token) = configured.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Err(ApiError::Unauthorized(
+            "follower lookups are disabled on this server — set LOOKUP_TOKEN in backend/.env"
+                .into(),
+        ));
+    };
+    // Constant-time compare: don't leak the token through response timing.
+    let given = given.unwrap_or("").trim().as_bytes();
+    let same = given.len() == token.len()
+        && given
+            .iter()
+            .zip(token.as_bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if same {
+        Ok(())
+    } else {
+        Err(ApiError::Unauthorized(
+            "missing or wrong lookup token — enter the LOOKUP_TOKEN from the server's .env".into(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_token_gate() {
+        assert!(
+            check_lookup_token(None, Some("x")).is_err(),
+            "unset = disabled"
+        );
+        assert!(
+            check_lookup_token(Some("  "), Some("")).is_err(),
+            "blank = disabled"
+        );
+        assert!(check_lookup_token(Some("s3cret"), None).is_err());
+        assert!(check_lookup_token(Some("s3cret"), Some("s3cre")).is_err());
+        assert!(check_lookup_token(Some("s3cret"), Some("s3crex")).is_err());
+        assert!(check_lookup_token(Some("s3cret"), Some(" s3cret ")).is_ok());
+    }
 }
 
 #[derive(Deserialize)]

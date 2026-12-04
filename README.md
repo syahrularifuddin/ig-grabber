@@ -19,7 +19,9 @@ A full-stack web app to download publicly available Instagram media:
   session; the target must be public or followed by the session account). Instagram
   reshuffles these lists on every page, so each list is walked several times and merged;
   a ~400-follower account takes about 2 minutes. To protect the session account, one
-  lookup runs at a time, each stops after 5 minutes, and the next must wait 3 minutes
+  lookup runs at a time, each stops after 5 minutes, and the next must wait 3 minutes.
+  The lookup is off until you set `LOOKUP_TOKEN` (any long random string) in the
+  backend's `.env`; enter the same value in the tab's token field
 
 ```
 ig/
@@ -63,6 +65,7 @@ session status (`/api/session`).
 | -------------- | --------- | -------------------------------------------------------------- |
 | `PORT`         | backend   | Port the API listens on (default `8080`)                       |
 | `IG_SESSIONID` | backend   | Instagram `sessionid` cookie — **required for posts & stories**|
+| `LOOKUP_TOKEN` | backend   | Shared secret for "Not Following Back"; unset = feature off    |
 | `BACKEND_URL`  | frontend  | Where the Next.js proxy forwards API calls (default `:8080`)   |
 
 The backend reads a local `backend/.env` file (see `.env.example`) — set variables once and

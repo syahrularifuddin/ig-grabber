@@ -644,6 +644,20 @@ code {
   font-weight: 700;
 }
 
+.token-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.token-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
 .follow-list {
   list-style: none;
   padding: 0;

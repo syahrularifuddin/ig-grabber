@@ -43,6 +43,8 @@ const PLACEHOLDERS: Record<Tab, string> = {
   nonfollowers: "Enter a username to see who they follow that doesn't follow back",
 };
 
+const LOOKUP_TOKEN_KEY = "ig-lookup-token";
+
 const POST_HINT: Record<"reels" | "photos", string> = {
   reels: "Paste a reel URL (instagram.com/reel/…) or a shortcode.",
   photos: "Paste a photo URL (instagram.com/p/…) or a shortcode.",
@@ -65,11 +67,30 @@ export default function Home() {
   const [highlights, setHighlights] = useState<HighlightsResponse | null>(null);
   const [highlight, setHighlight] = useState<HighlightResponse | null>(null);
   const [nonFollowers, setNonFollowers] = useState<NonFollowersResponse | null>(null);
+  const [lookupToken, setLookupToken] = useState("");
   const [session, setSession] = useState<SessionStatus | null>(null);
   const [sessionPanel, setSessionPanel] = useState(false);
   const [sidInput, setSidInput] = useState("");
   const [sidSaving, setSidSaving] = useState(false);
   const [sidMsg, setSidMsg] = useState<string | null>(null);
+
+  // Remembered per browser; storage can be unavailable (private mode).
+  useEffect(() => {
+    try {
+      setLookupToken(localStorage.getItem(LOOKUP_TOKEN_KEY) ?? "");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  function saveLookupToken(v: string) {
+    setLookupToken(v);
+    try {
+      localStorage.setItem(LOOKUP_TOKEN_KEY, v);
+    } catch {
+      // ignore
+    }
+  }
 
   useEffect(() => {
     apiGet<SessionStatus>("/api/session")
@@ -131,6 +152,7 @@ export default function Home() {
         setNonFollowers(
           await apiGet<NonFollowersResponse>(
             `/api/non-followers/${encodeURIComponent(username)}`,
+            { "x-lookup-token": lookupToken.trim() },
           ),
         );
       } else if (target === "highlights") {
@@ -305,6 +327,21 @@ export default function Home() {
             )}
           </button>
         </form>
+
+        {tab === "nonfollowers" && (
+          <label className="token-row">
+            Lookup token
+            <input
+              className="input"
+              type="password"
+              value={lookupToken}
+              onChange={(e) => saveLookupToken(e.target.value)}
+              placeholder="LOOKUP_TOKEN from the server's .env"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+        )}
 
         {error && (
           <div className="error" role="alert">
