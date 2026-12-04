@@ -107,18 +107,13 @@ pub async fn fetch_non_followers(
     let (followers, cut2) =
         fetch_full(state, &web, id, "followers", counts.map(|c| c.0), deadline).await?;
 
-    // Instagram answers `status: ok` with empty lists when it hides them from
-    // the viewer (private account not followed by the session account).
     if let Some((n_followers, n_following)) = counts {
-        for (kind, got, want) in [
-            ("following", following.len(), n_following),
-            ("followers", followers.len(), n_followers),
+        for (kind, got, want, cut) in [
+            ("following", following.len(), n_following, cut1),
+            ("followers", followers.len(), n_followers, cut2),
         ] {
-            if got == 0 && want > 0 {
-                return Err(ApiError::Upstream(format!(
-                    "Instagram hid @{}'s {kind} list (profile shows {want}, list returned none) — the account is likely private and not followed by the session account",
-                    prof.username
-                )));
+            if let Some(msg) = empty_list_error(&prof.username, kind, got, want, cut) {
+                return Err(ApiError::Upstream(msg));
             }
         }
     }
@@ -141,6 +136,33 @@ pub async fn fetch_non_followers(
         followers_expected: counts.map(|c| c.0),
         truncated,
         not_following_back: not_following_back(following, &followers),
+    })
+}
+
+/// Why a list came back empty although the profile shows `want` users, if it
+/// did. A walk cut short by the deadline is out of time, not hidden: calling it
+/// hidden would blame privacy for a public account, and returning it partial
+/// would report every followed account as not following back.
+fn empty_list_error(
+    username: &str,
+    kind: &str,
+    got: usize,
+    want: u64,
+    cut: bool,
+) -> Option<String> {
+    if got > 0 || want == 0 {
+        return None;
+    }
+    Some(if cut {
+        format!(
+            "the lookup ran out of time before reading @{username}'s {kind} list — try again later"
+        )
+    } else {
+        // Instagram answers `status: ok` with an empty list when it hides it
+        // from the viewer.
+        format!(
+            "Instagram hid @{username}'s {kind} list (profile shows {want}, list returned none) — the account is likely private and not followed by the session account"
+        )
     })
 }
 
@@ -324,6 +346,18 @@ mod tests {
         assert_eq!(names, ["bob", "carol"]);
         assert!(out[0].is_verified);
         assert_eq!(out[0].full_name, None);
+    }
+
+    #[test]
+    fn empty_list_blames_deadline_before_privacy() {
+        assert_eq!(empty_list_error("u", "followers", 5, 432, true), None);
+        assert_eq!(empty_list_error("u", "followers", 0, 0, false), None);
+        assert!(empty_list_error("u", "followers", 0, 432, true)
+            .unwrap()
+            .contains("ran out of time"));
+        assert!(empty_list_error("u", "followers", 0, 432, false)
+            .unwrap()
+            .contains("hid @u's followers list"));
     }
 
     #[test]
