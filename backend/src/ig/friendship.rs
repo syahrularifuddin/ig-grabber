@@ -32,6 +32,21 @@ const DEADLINE: Duration = Duration::from_secs(5 * 60);
 /// overlapping lookups would multiply the load on the burner account.
 static LOOKUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Pause enforced after a lookup's walks end, so no caller can keep the
+/// burner session walking lists back to back.
+// ponytail: global, not per client; per-IP limits if this ever has many users.
+const COOLDOWN: Duration = Duration::from_secs(3 * 60);
+static LAST_WALK_END: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Stamps `LAST_WALK_END` when dropped: on success, error, or a client that
+/// disconnects mid-walk.
+struct WalkStamp;
+impl Drop for WalkStamp {
+    fn drop(&mut self) {
+        *LAST_WALK_END.lock().expect("cooldown lock poisoned") = Some(Instant::now());
+    }
+}
+
 /// Accounts `username` follows that do not follow `username` back. Needs a
 /// session, and the target must be public or followed by the session account.
 ///
@@ -48,7 +63,13 @@ pub async fn fetch_non_followers(
     let _guard = LOOKUP.try_lock().map_err(|_| {
         ApiError::Busy("another follower lookup is running — try again in a few minutes".into())
     })?;
-    let deadline = Instant::now() + DEADLINE;
+    let last = *LAST_WALK_END.lock().expect("cooldown lock poisoned");
+    if let Some(wait) = last.and_then(|t| COOLDOWN.checked_sub(t.elapsed())) {
+        return Err(ApiError::Busy(format!(
+            "follower lookups are rate-limited to protect the session account — try again in {}s",
+            wait.as_secs() + 1
+        )));
+    }
     let s = state.session.read().expect("session lock poisoned").clone();
     let app = match session_override {
         Some(sid) => SessionState::app_client(sid),
@@ -77,6 +98,9 @@ pub async fn fetch_non_followers(
     }
     let counts = fetch_counts(&state.http, &prof.username).await;
     let id = prof.user_id.as_str();
+
+    let _stamp = WalkStamp;
+    let deadline = Instant::now() + DEADLINE;
 
     let (following, cut1) =
         fetch_full(state, &web, id, "following", counts.map(|c| c.1), deadline).await?;
@@ -300,6 +324,16 @@ mod tests {
         assert_eq!(names, ["bob", "carol"]);
         assert!(out[0].is_verified);
         assert_eq!(out[0].full_name, None);
+    }
+
+    #[test]
+    fn walk_stamp_starts_cooldown_on_drop() {
+        drop(WalkStamp);
+        let t = LAST_WALK_END.lock().unwrap().expect("stamped");
+        assert!(
+            COOLDOWN.checked_sub(t.elapsed()).is_some(),
+            "cooldown active"
+        );
     }
 
     #[test]

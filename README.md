@@ -18,7 +18,8 @@ A full-stack web app to download publicly available Instagram media:
 - **Not following back** — accounts a user follows that don't follow them back (requires a
   session; the target must be public or followed by the session account). Instagram
   reshuffles these lists on every page, so each list is walked several times and merged;
-  a ~400-follower account takes about 2 minutes
+  a ~400-follower account takes about 2 minutes. To protect the session account, one
+  lookup runs at a time, each stops after 5 minutes, and the next must wait 3 minutes
 
 ```
 ig/
