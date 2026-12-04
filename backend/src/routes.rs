@@ -124,6 +124,7 @@ async fn update_session(
     state.set_session(sid);
     // Re-scrape the graphql token under the new session.
     *state.fb_dtsg.lock().await = None;
+    friendship::reset_cooldown();
     tracing::info!("session renewed via API");
     Ok(Json(SessionStatus {
         configured: true,

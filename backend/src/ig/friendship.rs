@@ -40,6 +40,12 @@ static LOOKUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const COOLDOWN: Duration = Duration::from_secs(3 * 60);
 static LAST_WALK_END: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
+/// Lift the cooldown, e.g. after a session renewal: a lookup that failed on
+/// an expired cookie should not lock out the retry with the fresh one.
+pub fn reset_cooldown() {
+    *LAST_WALK_END.lock().expect("cooldown lock poisoned") = None;
+}
+
 /// Stamps `LAST_WALK_END` when dropped: on success, error, or a client that
 /// disconnects mid-walk.
 struct WalkStamp;
@@ -102,9 +108,12 @@ pub async fn fetch_non_followers(
     let id = prof.user_id.as_str();
 
     let _stamp = WalkStamp;
+    let roll = session_override.is_none();
 
-    let (following, cut1) = fetch_full(state, &web, id, "following", counts.map(|c| c.1)).await?;
-    let (followers, cut2) = fetch_full(state, &web, id, "followers", counts.map(|c| c.0)).await?;
+    let (following, cut1) =
+        fetch_full(state, &web, id, "following", counts.map(|c| c.1), roll).await?;
+    let (followers, cut2) =
+        fetch_full(state, &web, id, "followers", counts.map(|c| c.0), roll).await?;
 
     if let Some((n_followers, n_following)) = counts {
         for (kind, got, want, cut) in [
@@ -174,13 +183,14 @@ async fn fetch_full(
     user_id: &str,
     kind: &str,
     want: Option<u64>,
+    roll: bool,
 ) -> ApiResult<(Vec<FollowUser>, bool)> {
     let deadline = Instant::now() + LIST_BUDGET;
     let mut all = Vec::new();
     let mut capped = false;
     let mut stalled = 0;
     for walk in 0..MAX_WALKS {
-        let (page, cut) = fetch_list(state, http, user_id, kind, deadline).await?;
+        let (page, cut) = fetch_list(state, http, user_id, kind, deadline, roll).await?;
         capped |= cut;
         // Empty walk = list hidden; another walk will not change that.
         if page.is_empty() {
@@ -204,19 +214,30 @@ async fn fetch_full(
 
 /// Add users not already present (by username).
 fn union_into(into: &mut Vec<FollowUser>, more: Vec<FollowUser>) {
-    let mut seen: HashSet<String> = into.iter().map(|u| u.username.clone()).collect();
-    into.extend(more.into_iter().filter(|u| seen.insert(u.username.clone())));
+    let mut seen: HashSet<String> = into
+        .iter()
+        .map(|u| u.username.to_ascii_lowercase())
+        .collect();
+    into.extend(
+        more.into_iter()
+            .filter(|u| seen.insert(u.username.to_ascii_lowercase())),
+    );
 }
 
+/// `roll`: adopt a rolled sessionid from the response. Only for the server's
+/// own session; a caller's `x-session-id` must never overwrite it.
 async fn get_page(
     state: &AppState,
     http: &wreq::Client,
     url: &str,
     kind: &str,
+    roll: bool,
 ) -> ApiResult<Value> {
     state.pace_authed().await;
     let resp = http.get(url).send().await?;
-    state.capture_session_roll(resp.headers());
+    if roll {
+        state.capture_session_roll(resp.headers());
+    }
     let status = resp.status().as_u16();
     let body: Value =
         serde_json::from_str(&resp.text().await.unwrap_or_default()).unwrap_or(Value::Null);
@@ -243,6 +264,7 @@ async fn fetch_list(
     user_id: &str,
     kind: &str,
     deadline: Instant,
+    roll: bool,
 ) -> ApiResult<(Vec<FollowUser>, bool)> {
     let mut users = Vec::new();
     let mut max_id: Option<String> = None;
@@ -256,7 +278,7 @@ async fn fetch_list(
         if let Some(m) = &max_id {
             url.push_str(&format!("&max_id={}", form_urlencode(m)));
         }
-        let body = get_page(state, http, &url, kind).await?;
+        let body = get_page(state, http, &url, kind, roll).await?;
         union_into(&mut users, parse_users(&body));
         max_id = value_to_string(&body["next_max_id"]).filter(|s| !s.is_empty());
         if max_id.is_none() {
@@ -281,6 +303,10 @@ async fn fetch_counts(http: &wreq::Client, username: &str) -> Option<(u64, u64)>
     parse_counts(&meta_content(&html, "og:description")?)
 }
 
+/// Abbreviated counts ("1.2K") parse to the largest value they can stand for
+/// (1,299), never less: walks stop and `truncated` clears only once that many
+/// users are read, so an abbreviation can only cause a false "incomplete"
+/// warning, never a silently early stop.
 fn parse_counts(desc: &str) -> Option<(u64, u64)> {
     let count_before = |label: &str| -> Option<u64> {
         let head = desc[..desc.find(label)?].trim_end();
@@ -288,9 +314,11 @@ fn parse_counts(desc: &str) -> Option<(u64, u64)> {
         let (digits, mult) = match num.chars().last()? {
             'K' | 'k' => (&num[..num.len() - 1], 1e3),
             'M' | 'm' => (&num[..num.len() - 1], 1e6),
-            _ => (num.as_str(), 1.0),
+            _ => return num.parse().ok(),
         };
-        Some((digits.parse::<f64>().ok()? * mult) as u64)
+        let decimals = digits.split_once('.').map_or(0, |(_, f)| f.len());
+        let step = mult / 10f64.powi(decimals as i32);
+        Some((digits.parse::<f64>().ok()? * mult + step - 1.0).round() as u64)
     };
     Some((count_before(" Followers")?, count_before(" Following")?))
 }
@@ -317,10 +345,14 @@ fn parse_users(body: &Value) -> Vec<FollowUser> {
 }
 
 fn not_following_back(following: Vec<FollowUser>, followers: &[FollowUser]) -> Vec<FollowUser> {
-    let back: HashSet<&str> = followers.iter().map(|u| u.username.as_str()).collect();
+    // Usernames are case-insensitive.
+    let back: HashSet<String> = followers
+        .iter()
+        .map(|u| u.username.to_ascii_lowercase())
+        .collect();
     following
         .into_iter()
-        .filter(|u| !back.contains(u.username.as_str()))
+        .filter(|u| !back.contains(&u.username.to_ascii_lowercase()))
         .collect()
 }
 
@@ -338,7 +370,7 @@ mod tests {
             {"full_name": "no username, skipped"}
         ]}));
         let followers = parse_users(&json!({"users": [
-            {"username": "alice"}, {"username": "dave"}
+            {"username": "Alice"}, {"username": "dave"}
         ]}));
         let out = not_following_back(following, &followers);
         let names: Vec<_> = out.iter().map(|u| u.username.as_str()).collect();
@@ -390,7 +422,11 @@ mod tests {
         );
         assert_eq!(
             parse_counts("98.5M Followers, 91 Following, 4,321 Posts - NASA"),
-            Some((98_500_000, 91))
+            Some((98_599_999, 91))
+        );
+        assert_eq!(
+            parse_counts("1.2K Followers, 12K Following, 3 Posts"),
+            Some((1_299, 12_999))
         );
         assert_eq!(parse_counts("no counts here"), None);
     }
