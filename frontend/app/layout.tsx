@@ -2,10 +2,10 @@ import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
 
-// DM Sans, self-hosted, same file halosyahrul.com ships (variable 400–700).
+// DM Sans, self-hosted from the npm package (same file halosyahrul.com ships).
 // Mono text uses the system stack (--font-mono in globals.css).
 const sans = localFont({
-  src: "./fonts/dm-sans-latin-wght.woff2",
+  src: "../node_modules/@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2",
   weight: "400 700",
   variable: "--font-sans",
   display: "swap",
