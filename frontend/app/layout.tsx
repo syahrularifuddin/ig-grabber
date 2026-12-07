@@ -2,28 +2,12 @@ import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
 
-// Same three families as halosyahrul.com: Plus Jakarta Sans (body),
-// Space Grotesk (display), JetBrains Mono (labels/meta). Self-hosted: Google
-// Fonts intermittently answers `css2` with extensionless /l/font?kit= URLs,
-// which crashes next/font/google at build time (vercel/next.js#99114).
+// DM Sans, self-hosted, same file halosyahrul.com ships (variable 400–700).
+// Mono text uses the system stack (--font-mono in globals.css).
 const sans = localFont({
-  src: "./fonts/plus-jakarta-sans-latin.woff2",
+  src: "./fonts/dm-sans-latin-wght.woff2",
   weight: "400 700",
   variable: "--font-sans",
-  display: "swap",
-});
-
-const display = localFont({
-  src: "./fonts/space-grotesk-latin.woff2",
-  weight: "500 700",
-  variable: "--font-display",
-  display: "swap",
-});
-
-const mono = localFont({
-  src: "./fonts/jetbrains-mono-latin.woff2",
-  weight: "400 500",
-  variable: "--font-mono",
   display: "swap",
 });
 
@@ -46,13 +30,16 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#f4f7f0",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#16181c" },
+  ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className={`${sans.variable} ${display.variable} ${mono.variable}`}>
+      <body className={sans.variable}>
         {children}
       </body>
     </html>

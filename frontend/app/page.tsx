@@ -218,10 +218,11 @@ export default function Home() {
   const isPostTab = tab === "reels" || tab === "photos";
 
   return (
-    <main className="container">
-      <div className="topbar">
+    <>
+    <header className="site-header">
+      <div className="container topbar">
         <div className="brand">
-          <span className="brand-mark" />
+          <img src="/favicon.svg" alt="" width="24" height="24" />
           IG Grabber
         </div>
         {session && (
@@ -242,7 +243,9 @@ export default function Home() {
           </div>
         )}
       </div>
+    </header>
 
+    <main className="container">
       {session && (sessionPanel || !session.valid) && (
         <SessionPanel
           sidInput={sidInput}
@@ -645,6 +648,7 @@ export default function Home() {
         and Instagram&apos;s terms of service.
       </footer>
     </main>
+    </>
   );
 }
 

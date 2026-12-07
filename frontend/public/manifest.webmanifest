@@ -4,8 +4,8 @@
   "description": "Download Instagram reels, photos, thumbnails, profile pictures and stories.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f4f7f0",
-  "theme_color": "#17794d",
+  "background_color": "#ffffff",
+  "theme_color": "#1456f0",
   "icons": [
     {
       "src": "/icons/icon-192.png",
