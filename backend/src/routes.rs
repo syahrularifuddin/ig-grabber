@@ -55,24 +55,36 @@ async fn get_profile(
     tracing::info!(username, "profile request");
     // Prefer the session-backed search when configured — the profile page
     // no longer embeds the user object and web_profile_info is retired.
+    // Anonymous fetches work from residential IPs but Instagram answers
+    // datacenter IPs with login redirects, so both paths fall back to the
+    // Toolzin DP (picture only) before giving up.
     let s = state.session.read().expect("session lock poisoned").clone();
     let prof = match s.session_id.as_deref() {
         Some(_) => {
             state.pace_authed().await;
             let mut prof = match profile::fetch_profile_search(&s.app_http, &username).await {
-                Ok(p) => p,
-                Err(_) => profile::fetch_profile(&s.authed_http, &username).await?,
+                Ok(p) => Ok(p),
+                Err(_) => profile::fetch_profile(&s.authed_http, &username).await,
             };
             // Search results never carry the HD avatar — ask the app API for it.
-            if prof.profile_pic_url_hd.is_none() && !prof.user_id.is_empty() {
-                state.pace_authed().await;
-                if let Some(hd) = profile::fetch_profile_hd(&s.app_http, &prof.user_id).await {
-                    prof.profile_pic_url_hd = Some(hd);
+            if let Ok(p) = prof.as_mut() {
+                if p.profile_pic_url_hd.is_none() && !p.user_id.is_empty() {
+                    state.pace_authed().await;
+                    if let Some(hd) = profile::fetch_profile_hd(&s.app_http, &p.user_id).await {
+                        p.profile_pic_url_hd = Some(hd);
+                    }
                 }
             }
             prof
         }
-        None => profile::fetch_profile(&state.http, &username).await?,
+        None => profile::fetch_profile(&state.http, &username).await,
+    };
+    let prof = match prof {
+        Ok(p) => p,
+        Err(err) => {
+            tracing::warn!(username, error = ?err, "direct profile fetch failed — trying toolzin dp");
+            toolzin::profile_dp(&state.toolzin, &username).await?
+        }
     };
     Ok(Json(prof))
 }

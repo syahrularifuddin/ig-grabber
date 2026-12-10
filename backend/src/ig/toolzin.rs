@@ -17,8 +17,8 @@ use wreq::Client;
 use crate::config::build_client;
 use crate::error::{ApiError, ApiResult};
 use crate::models::{
-    HighlightResponse, HighlightSummary, HighlightsResponse, MediaItem, PostResponse, StoryItem,
-    StoryResponse,
+    HighlightResponse, HighlightSummary, HighlightsResponse, MediaItem, PostResponse,
+    ProfileResponse, StoryItem, StoryResponse,
 };
 
 const TOOL_PAGE: &str = "https://toolzin.com/tools/instagram-downloader/";
@@ -434,8 +434,44 @@ pub async fn highlight(engine: &Engine, highlight_id: &str) -> ApiResult<Highlig
     })
 }
 
-/// A user's highlight albums. `mode=highlight` with a bare `@username`
-/// returns one card per album: `data-id="highlight:<id>"`, a `loadImage("…")`
+/// Profile picture (DP) for a username. Instagram serves profile pages to
+/// anonymous datacenter IPs only as login redirects, so this is the fallback
+/// that keeps the DP working there: `mode=dp` returns the "HD version" as a
+/// download link with the 150px preview in a `loadImage(…)` script. Name,
+/// bio, and counts are not available from this source — the caller's own
+/// extractors fill them in when Instagram allows.
+pub async fn profile_dp(engine: &Engine, username: &str) -> ApiResult<ProfileResponse> {
+    let html = request(engine, "dp", &format!("@{username}")).await?;
+    let hd = links(&html)
+        .into_iter()
+        .find(|l| l.kind() == "image")
+        .map(|l| l.url);
+    let Some(hd_url) = hd else {
+        return Err(ApiError::NotFound(
+            "toolzin returned no profile picture for this username".into(),
+        ));
+    };
+    let preview = html.find("loadImage(\"").and_then(|i| {
+        let from = i + "loadImage(\"".len();
+        let stop = html[from..].find('"')? + from;
+        Some(html[from..stop].to_string())
+    });
+    Ok(ProfileResponse {
+        user_id: String::new(),
+        username: username.to_string(),
+        full_name: None,
+        biography: None,
+        profile_pic_url: preview.or_else(|| Some(hd_url.clone())),
+        profile_pic_url_hd: Some(hd_url),
+        is_private: false,
+        is_verified: false,
+        followers: None,
+        following: None,
+        posts: None,
+    })
+}
+
+/// A user's highlight albums. `mode=highlight` with a bare `@username`/// returns one card per album: `data-id="highlight:<id>"`, a `loadImage("…")`
 /// cover, and the title in a `<p>`.
 pub async fn highlights(engine: &Engine, username: &str) -> ApiResult<HighlightsResponse> {
     let html = request_allow_empty(engine, "highlight", &format!("@{username}")).await?;
