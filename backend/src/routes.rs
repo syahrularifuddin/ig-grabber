@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::config::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::ig::toolzin;
 use crate::ig::util::{sanitize_username, valid_shortcode};
 use crate::ig::{friendship, highlight, post, profile, story};
 use crate::models::{
@@ -84,6 +85,12 @@ async fn get_post(
         return Err(ApiError::BadRequest("invalid post shortcode".into()));
     }
     tracing::info!(shortcode, "post request");
+    // Toolzin engine first — it needs no Instagram session on our side. Our
+    // own extractor (session/graphql/embed/og) is the fallback.
+    match toolzin::post(&state.toolzin, &shortcode, &["reel", "photo"]).await {
+        Ok(p) => return Ok(Json(p)),
+        Err(err) => tracing::warn!(shortcode, error = ?err, "toolzin post extraction failed"),
+    }
     Ok(Json(post::fetch_post(&state, &shortcode).await?))
 }
 
@@ -161,6 +168,12 @@ async fn get_stories(
         state.pace_authed().await;
     }
     tracing::info!(username, "stories request");
+    // Toolzin resolves stories on its own infrastructure — try it before the
+    // session-backed graphql path.
+    match toolzin::stories(&state.toolzin, &username).await {
+        Ok(s) => return Ok(Json(s)),
+        Err(err) => tracing::warn!(username, error = ?err, "toolzin stories failed"),
+    }
     Ok(Json(
         story::fetch_stories(&state, &username, session).await?,
     ))
@@ -184,6 +197,11 @@ async fn get_highlights(
         state.pace_authed().await;
     }
     tracing::info!(username, "highlights request");
+    // Toolzin serves the highlight tray without a session on our side.
+    match toolzin::highlights(&state.toolzin, &username).await {
+        Ok(h) => return Ok(Json(h)),
+        Err(err) => tracing::warn!(username, error = ?err, "toolzin highlights failed"),
+    }
     Ok(Json(
         highlight::fetch_highlights(&state, &username, session).await?,
     ))
@@ -209,6 +227,11 @@ async fn get_highlight(
         state.pace_authed().await;
     }
     tracing::info!(highlight_id, "highlight request");
+    // Toolzin serves highlight albums without a session on our side.
+    match toolzin::highlight(&state.toolzin, &highlight_id).await {
+        Ok(h) => return Ok(Json(h)),
+        Err(err) => tracing::warn!(highlight_id, error = ?err, "toolzin highlight failed"),
+    }
     Ok(Json(
         highlight::fetch_highlight(&state, &highlight_id, session).await?,
     ))
