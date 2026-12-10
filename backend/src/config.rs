@@ -8,6 +8,8 @@ use wreq::header::{HeaderMap, HeaderValue};
 use wreq::Client;
 use wreq_util::Emulation;
 
+use crate::ig::toolzin;
+
 /// Instagram's public web app id — accepted by the unauthenticated endpoints.
 pub const APP_ID: &str = "936619743392459";
 
@@ -61,6 +63,8 @@ pub struct AppState {
     pub session: Arc<RwLock<SessionState>>,
     /// Scraped `fb_dtsg` token for the graphql API, cached across requests.
     pub fb_dtsg: Arc<tokio::sync::Mutex<Option<String>>>,
+    /// Toolzin-backed extraction engine (no Instagram session needed).
+    pub toolzin: std::sync::Arc<toolzin::Engine>,
     /// Timestamp of the last session-authenticated call (see `pace_authed`).
     last_authed: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
     pub port: u16,
@@ -84,6 +88,7 @@ impl AppState {
             dl_http: build_client(None, None),
             session: Arc::new(RwLock::new(SessionState::new(session_id))),
             fb_dtsg: Arc::new(tokio::sync::Mutex::new(None)),
+            toolzin: Arc::new(toolzin::Engine::new()),
             last_authed: Arc::new(tokio::sync::Mutex::new(None)),
             port,
         }

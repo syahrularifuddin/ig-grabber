@@ -12,9 +12,9 @@ A full-stack web app to download publicly available Instagram media:
 - **Photos** (including every item of a carousel)
 - **Reel thumbnails**
 - **Profile pictures** (HD when available)
-- **Stories** (requires a logged-in `sessionid` cookie — see below)
-- **Story highlights** — every highlight album of a profile, with all its items (also
-  requires a session)
+- **Stories** (no login needed — resolved through the Toolzin engine below)
+- **Story highlights** — every highlight album of a profile, with all its items (no login
+  needed either)
 - **Not following back** — accounts a user follows that don't follow them back (requires a
   session; the target must be public or followed by the session account). Instagram
   reshuffles these lists on every page, so each list is walked several times and merged;
@@ -36,6 +36,17 @@ backend uses [`wreq`](https://crates.io/crates/wreq) — an HTTP client that rep
 browser's TLS/HTTP2 fingerprint — and tries multiple extraction strategies per request
 (private JSON API → GraphQL → embed page → og: meta tags). Media is proxied through the
 backend (`/download`) so the browser downloads files without CORS problems.
+
+**Primary engine: [Toolzin](https://toolzin.com/tools/instagram-downloader/).** Posts,
+stories, and highlights are resolved by Toolzin's infrastructure, so no Instagram session
+of ours is needed and no request from this server reaches Instagram for them. The backend
+mints the per-page-load request token from their tool page, POSTs the link, and parses the
+base64-encoded CDN URLs out of the returned download links — all rate-limit aware (their
+per-IP limit is honored: calls are spaced, and a limit response waits and retries once).
+The built-in `wreq` extractors remain as fallback. Caveats of this engine: no captions or
+author metadata on posts, and Toolzin may change or withdraw the tool at any time (their
+own page has carried a "deactivated due to policy restrictions" notice) — if it goes away,
+set `IG_SESSIONID` to restore the built-in path.
 
 ## Quickstart
 
@@ -64,19 +75,20 @@ session status (`/api/session`).
 | Variable       | Where     | Purpose                                                        |
 | -------------- | --------- | -------------------------------------------------------------- |
 | `PORT`         | backend   | Port the API listens on (default `8080`)                       |
-| `IG_SESSIONID` | backend   | Instagram `sessionid` cookie — **required for posts & stories**|
+| `IG_SESSIONID` | backend   | Instagram `sessionid` cookie — optional fallback when Toolzin is down/unavailable |
 | `LOOKUP_TOKEN` | backend   | Shared secret for "Not Following Back"; unset = feature off    |
 | `BACKEND_URL`  | frontend  | Where the Next.js proxy forwards API calls (default `:8080`)   |
 
 The backend reads a local `backend/.env` file (see `.env.example`) — set variables once and
 `cargo run` just works. Real environment variables take precedence.
 
-### Posts, reels & stories need a session (use a burner account)
+### Optional: a session as fallback (use a burner account)
 
-Instagram blocks anonymous extraction of posts and stories (rate-limit walls and
-`login_required`); only profile data and profile pictures work without login. To enable
-everything else, use a **throwaway account — never your personal one**. Automated traffic
-can get an account suspended, and a burner contains that blast radius.
+With the Toolzin engine active, no Instagram session is needed. Set one only if you want
+the built-in extractors to keep working when Toolzin is down, or for **private accounts**
+(which require the configured session to follow them). If you do, use a **throwaway
+account — never your personal one**: automated traffic can get an account suspended, and a
+burner contains that blast radius.
 
 1. Create a disposable Instagram account and log in with it in your browser. Skip the
    profile setup, and never use it for likes, follows or comments.
@@ -96,7 +108,7 @@ credentials: it stays in your local `.env` and is sent only to Instagram.
 A `sessionid` can also be supplied per-request via the `x-session-id` header, and private
 accounts require the configured session to follow them.
 
-### Session expiry & renewal
+### Session expiry & renewal (only relevant with a session configured)
 
 The cookie eventually expires (typically weeks to months; immediately on password change or
 "log out of all sessions"), and Instagram sometimes silently *rolls* the value. The app
@@ -165,7 +177,12 @@ All `/download` requests are restricted to Instagram CDN hosts (`*.cdninstagram.
   Service and creators' copyright — get permission before reusing anything.
 - Extraction depends on Instagram's unauthenticated endpoints; they change without notice and
   some networks/IPs get rate-limited. The UI surfaces those errors verbatim.
-- Stories and highlights always require the `sessionid` cookie, by Instagram's design.
+- Posts, stories, and highlights resolve through the Toolzin engine, which is rate-limited
+  per IP (~a burst of 4–5 requests, then roughly 95–100s of cooldown — the backend waits
+  and retries once automatically). It offers no captions or author metadata, and it can be
+  withdrawn at any time; `IG_SESSIONID` restores the built-in extractors.
+- Stories and highlights required the `sessionid` cookie for the built-in extractors, by
+  Instagram's design — the Toolzin engine does not.
   Highlight downloads are covered by the same personal-use/copyright caveat.
 
 ## License

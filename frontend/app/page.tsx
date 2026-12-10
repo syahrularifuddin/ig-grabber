@@ -225,28 +225,29 @@ export default function Home() {
           <img src="/favicon.svg" alt="" width="24" height="24" />
           IG Grabber
         </div>
-        {session && (
-          <div className="session-row">
+        <div className="session-row">
+          {session && (
             <button
               type="button"
               className={`chip ${!session.configured ? "chip-off" : session.valid ? "chip-ok" : "chip-bad"}`}
-              title="Instagram session cookie status — click to renew"
+              title="Optional Instagram session — used only by the fallback extractor"
               onClick={() => setSessionPanel((v) => !v)}
             >
               <span className="chip-dot" />
               {!session.configured
-                ? "no session — enable posts & stories"
+                ? "no session — Toolzin engine active"
                 : session.valid
                   ? "session active"
                   : "session expired — renew"}
             </button>
-          </div>
-        )}
+          )}
+          <ThemeToggle />
+        </div>
       </div>
     </header>
 
     <main className="container">
-      {session && (sessionPanel || !session.valid) && (
+      {session && (sessionPanel || (session.configured && !session.valid)) && (
         <SessionPanel
           sidInput={sidInput}
           setSidInput={setSidInput}
@@ -349,12 +350,6 @@ export default function Home() {
         {error && (
           <div className="error" role="alert">
             {error}
-            {isPostTab && session && !session.configured && (
-              <p className="error-hint">
-                Instagram requires a logged-in session for posts &amp; reels — add{" "}
-                <code>IG_SESSIONID</code> to <code>backend/.env</code> (steps in the Story tab).
-              </p>
-            )}
           </div>
         )}
       </section>
@@ -703,10 +698,12 @@ function SessionPanel({
   return (
     <form className="session-panel" onSubmit={saveSession}>
       <label>
-        Paste the current <code>sessionid</code> cookie value — DevTools (F12) →
-        Application → Cookies → instagram.com → <code>sessionid</code>. It replaces the
-        old one in place; no restart needed. Use a <strong>throwaway account</strong>:
-        automated traffic can get an account suspended.
+        Optional — downloads work without this through the Toolzin engine; a session only
+        powers the fallback extractor (and private accounts). Paste the current{" "}
+        <code>sessionid</code> cookie value — DevTools (F12) → Application → Cookies →
+        instagram.com → <code>sessionid</code>. It replaces the old one in place; no
+        restart needed. Use a <strong>throwaway account</strong>: automated traffic can
+        get an account suspended.
       </label>
       <div className="input-row">
         <input
@@ -856,6 +853,58 @@ function StoryMediaCard({
   );
 }
 
+type Theme = "system" | "light" | "dark";
+const NEXT_THEME: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" };
+
+function ThemeToggle() {
+  // null until mounted: the server can't read the saved choice.
+  const [theme, setTheme] = useState<Theme | null>(null);
+
+  useEffect(() => {
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem("theme");
+    } catch {}
+    setTheme(saved === "light" || saved === "dark" ? saved : "system");
+  }, []);
+
+  // In system mode, track OS changes live (the layout script only runs once).
+  useEffect(() => {
+    if (theme !== "system") return;
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      document.documentElement.dataset.theme = mq.matches ? "dark" : "light";
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [theme]);
+
+  const current = theme ?? "system";
+  const next = NEXT_THEME[current];
+
+  function cycle() {
+    try {
+      if (next === "system") localStorage.removeItem("theme");
+      else localStorage.setItem("theme", next);
+    } catch {}
+    if (next !== "system") document.documentElement.dataset.theme = next;
+    setTheme(next);
+  }
+
+  return (
+    <button
+      type="button"
+      className="theme-toggle"
+      aria-label={`Theme: ${current}. Switch to ${next}`}
+      title={`Theme: ${current}`}
+      onClick={cycle}
+    >
+      {current === "light" ? <IconSun /> : current === "dark" ? <IconMoon /> : <IconMonitor />}
+    </button>
+  );
+}
+
 /* ---------- Icons (Lucide, inline SVG) ---------- */
 
 function Svg({ children }: { children: React.ReactNode }) {
@@ -871,6 +920,32 @@ function Svg({ children }: { children: React.ReactNode }) {
     >
       {children}
     </svg>
+  );
+}
+
+function IconSun() {
+  return (
+    <Svg>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+    </Svg>
+  );
+}
+
+function IconMonitor() {
+  return (
+    <Svg>
+      <rect x="2" y="3" width="20" height="14" rx="2" />
+      <path d="M8 21h8M12 17v4" />
+    </Svg>
+  );
+}
+
+function IconMoon() {
+  return (
+    <Svg>
+      <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+    </Svg>
   );
 }
 
