@@ -7,10 +7,11 @@
 /* Design system: Halo Syahrul (github.com/syahrularifuddin/halosyahrul.com,
    src/lib/styles/tokens.css). White surface, #1456F0 primary, DM Sans,
    pill buttons, 12/16px cards, hairline borders, soft three-layer shadow.
-   Dark theme follows prefers-color-scheme, same derived values as the site. */
+   Dark theme: html[data-theme="dark"], set before paint by layout.tsx from the
+   saved choice or prefers-color-scheme; same derived values as the site. */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 
@@ -62,33 +63,32 @@
   --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--primary-accent);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --fg: #e6e8eb;
-    --fg-strong: #fff;
-    --muted: #a3a9b2;
-    --placeholder: #80868f;
-    --line: #353a42;
-    --line-field: #6e747d;
-    --line-nav: #2a2e34;
-    --bg: #16181c;
-    --bg-soft: #1e2125;
-    --card: #1e2125;
-    --primary-text: #7aa2ff;
-    --primary-accent: #7aa2ff;
-    --primary-tint: rgba(122, 162, 255, 0.14);
-    --brand-soft: #1e2633;
-    --menu-hover: #222a3a;
-    --accent-text: #ff9a4a;
-    --accent-soft: #33261b;
-    --danger: #ff7b72;
-    --danger-soft: #3a1f1f;
-    --danger-line: #5c2b2b;
-    --overlay: rgba(0, 0, 0, 0.72);
-    --grad-fade: linear-gradient(rgba(30, 45, 70, 0.6) 0, #16181c 100%);
-    --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.35);
-    --shadow-hover: 0 8px 24px rgba(0, 0, 0, 0.45);
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --fg: #e6e8eb;
+  --fg-strong: #fff;
+  --muted: #a3a9b2;
+  --placeholder: #80868f;
+  --line: #353a42;
+  --line-field: #6e747d;
+  --line-nav: #2a2e34;
+  --bg: #16181c;
+  --bg-soft: #1e2125;
+  --card: #1e2125;
+  --primary-text: #7aa2ff;
+  --primary-accent: #7aa2ff;
+  --primary-tint: rgba(122, 162, 255, 0.14);
+  --brand-soft: #1e2633;
+  --menu-hover: #222a3a;
+  --accent-text: #ff9a4a;
+  --accent-soft: #33261b;
+  --danger: #ff7b72;
+  --danger-soft: #3a1f1f;
+  --danger-line: #5c2b2b;
+  --overlay: rgba(0, 0, 0, 0.72);
+  --grad-fade: linear-gradient(rgba(30, 45, 70, 0.6) 0, #16181c 100%);
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.35);
+  --shadow-hover: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 @media (max-width: 599.9px) {
@@ -215,7 +215,31 @@ code {
 .session-row {
   display: flex;
   align-items: center;
+  gap: 8px;
   min-width: 0;
+}
+
+.theme-toggle {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+  transition: background-color var(--ease-in);
+}
+
+.theme-toggle:hover {
+  background: var(--bg-soft);
+}
+
+.theme-toggle svg {
+  width: 16px;
+  height: 16px;
 }
 
 .chip {
