@@ -140,3 +140,9 @@ pub struct NonFollowersResponse {
     pub truncated: bool,
     pub not_following_back: Vec<FollowUser>,
 }
+
+#[derive(Debug, Serialize)]
+pub struct ResolvedShare {
+    /// Canonical instagram.com post URL (`/p/<code>/` or `/reel/<code>/`).
+    pub url: String,
+}
