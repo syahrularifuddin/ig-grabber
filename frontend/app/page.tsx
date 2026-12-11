@@ -133,6 +133,19 @@ export default function Home() {
     setLoading(true);
     setTab(target);
     try {
+      // instagram.com/share/<code> links are login-walled for browsers — the
+      // backend resolves them to the canonical post URL with an app profile,
+      // then we re-dispatch as if that URL was pasted.
+      if (/instagram\.com\/share\//i.test(raw)) {
+        const resolved = await apiGet<{ url: string }>(
+          `/api/resolve?url=${encodeURIComponent(raw)}`,
+        );
+        if (!resolved.url || resolved.url === raw) {
+          throw new Error("Couldn't resolve this share link to a post.");
+        }
+        await go(resolved.url);
+        return;
+      }
       if (target === "reels" || target === "photos") {
         const shortcode =
           (parsed?.type === "reels" || parsed?.type === "photos")

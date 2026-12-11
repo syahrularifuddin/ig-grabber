@@ -1,8 +1,9 @@
 use serde_json::Value;
+use wreq_util::Emulation;
 
-use crate::config::AppState;
+use crate::config::{build_client_with_emulation, AppState, APP_UA};
 use crate::error::{ApiError, ApiResult};
-use crate::models::{MediaItem, PostResponse};
+use crate::models::{MediaItem, PostResponse, ResolvedShare};
 
 use super::util::{
     best_candidate, extract_json_object, find_json_string, meta_content, shortcode_to_pk,
@@ -365,4 +366,103 @@ async fn try_og(http: &wreq::Client, shortcode: &str) -> Option<PostResponse> {
             height: None,
         }],
     })
+}
+
+/// Resolve an `instagram.com/share/<code>` link to its canonical post URL.
+/// Share-sheet short URLs are login-walled for browser profiles, but the
+/// Android-app profile gets a 302 straight to the real post.
+pub async fn resolve_share(raw_url: &str) -> ApiResult<ResolvedShare> {
+    let parsed =
+        url::Url::parse(raw_url).map_err(|_| ApiError::BadRequest("invalid URL".into()))?;
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    // Only accept Instagram share links — this never becomes a general
+    // redirect fetcher.
+    if !(host == "instagram.com" || host == "www.instagram.com")
+        || !parsed.path().starts_with("/share/")
+    {
+        return Err(ApiError::BadRequest(
+            "only instagram.com/share/… links can be resolved".into(),
+        ));
+    }
+
+    let client = build_client_with_emulation(Emulation::OkHttp3_13, Some(APP_UA), None);
+    let resp = client
+        .get(parsed.as_str())
+        .redirect(wreq::redirect::Policy::none())
+        .send()
+        .await?;
+    let status = resp.status().as_u16();
+    let Some(location) = resp
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+    else {
+        return Err(ApiError::Upstream(format!(
+            "share link did not redirect (HTTP {status}) — Instagram served the login shell"
+        )));
+    };
+
+    let target = parse_share_redirect(&location).ok_or_else(|| {
+        ApiError::Upstream(format!(
+            "share link resolved to an unsupported page ({location})"
+        ))
+    })?;
+    Ok(ResolvedShare {
+        url: format!("https://www.instagram.com/{}/{}", target.0, target.1),
+    })
+}
+
+/// Extract `(segment, shortcode)` from a share redirect target. Returns the
+/// canonical Instagram path segment (`p`, `tv`, or `reel`) — callers rebuild
+/// the URL instead of trusting the raw Location header.
+fn parse_share_redirect(location: &str) -> Option<(&'static str, String)> {
+    let path = url::Url::parse(location)
+        .map(|u| u.path().to_string())
+        .or_else(|_| {
+            // Relative Location values happen; treat them as a path.
+            url::Url::parse(&format!("https://www.instagram.com{location}"))
+                .map(|u| u.path().to_string())
+        })
+        .ok()?;
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let (segment, shortcode) = match parts.as_slice() {
+        ["p", code, ..] | ["tv", code, ..] => ("p", *code),
+        ["reel", code, ..] | ["reels", code, ..] => ("reel", *code),
+        _ => return None,
+    };
+    valid_shortcode(shortcode).then(|| (segment, shortcode.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_share_redirect_targets() {
+        // Observed Location for a carousel share link (img_index dropped).
+        let (seg, code) = parse_share_redirect(
+            "https://www.instagram.com/p/DgKMQzJE9db/?img_index=12&jplx=MWFlMW0yaDBiOG1mOQ%3D%3D",
+        )
+        .expect("absolute target");
+        assert_eq!(seg, "p");
+        assert_eq!(code, "DgKMQzJE9db");
+
+        assert_eq!(
+            parse_share_redirect("/p/AbCdEfG_1/").map(|(s, c)| (s.to_string(), c)),
+            Some(("p".to_string(), "AbCdEfG_1".to_string())),
+            "relative target"
+        );
+        assert_eq!(
+            parse_share_redirect("https://www.instagram.com/reel/ReEl123/").map(|(s, _)| s),
+            Some("reel")
+        );
+        assert_eq!(
+            parse_share_redirect("https://www.instagram.com/accounts/login/"),
+            None,
+            "a login redirect is not a post"
+        );
+        // A foreign-host Location can't leak: the caller rebuilds the URL
+        // canonically on instagram.com from the parsed segment + shortcode.
+    }
 }

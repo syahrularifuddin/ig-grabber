@@ -151,7 +151,7 @@ export function parseUrl(raw: string): ParsedInput | null {
     if (parts[0] === "stories" && parts[1] && USERNAME_RE.test(parts[1])) {
       return { type: "story", username: parts[1] };
     }
-    const reserved = ["explore", "accounts", "direct", "your_activity", "stories", "p", "reel", "reels", "tv"];
+    const reserved = ["explore", "accounts", "direct", "your_activity", "stories", "p", "reel", "reels", "tv", "share"];
     if (parts[0] && !reserved.includes(parts[0]) && USERNAME_RE.test(parts[0])) {
       return { type: "profile", username: parts[0] };
     }

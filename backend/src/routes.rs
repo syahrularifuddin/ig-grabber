@@ -14,7 +14,7 @@ use crate::ig::util::{sanitize_username, valid_shortcode};
 use crate::ig::{friendship, highlight, post, profile, story};
 use crate::models::{
     HighlightResponse, HighlightsResponse, NonFollowersResponse, PostResponse, ProfileResponse,
-    SessionStatus, StoryResponse,
+    ResolvedShare, SessionStatus, StoryResponse,
 };
 
 pub fn router() -> Router<AppState> {
@@ -22,6 +22,7 @@ pub fn router() -> Router<AppState> {
         .route("/", get(index))
         .route("/api/profile/{username}", get(get_profile))
         .route("/api/post/{shortcode}", get(get_post))
+        .route("/api/resolve", get(resolve_share_route))
         .route("/api/stories/{username}", get(get_stories))
         .route("/api/highlights/{username}", get(get_highlights))
         .route("/api/highlights/id/{highlight_id}", get(get_highlight))
@@ -104,6 +105,17 @@ async fn get_post(
         Err(err) => tracing::warn!(shortcode, error = ?err, "toolzin post extraction failed"),
     }
     Ok(Json(post::fetch_post(&state, &shortcode).await?))
+}
+
+#[derive(Deserialize)]
+struct ResolveQuery {
+    url: String,
+}
+
+/// Turn an instagram.com/share/… link into its canonical post URL.
+async fn resolve_share_route(Query(q): Query<ResolveQuery>) -> ApiResult<Json<ResolvedShare>> {
+    tracing::info!(url = %q.url, "resolve request");
+    Ok(Json(post::resolve_share(&q.url).await?))
 }
 
 async fn get_session(State(state): State<AppState>) -> ApiResult<Json<SessionStatus>> {
