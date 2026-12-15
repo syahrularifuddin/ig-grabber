@@ -62,7 +62,7 @@ export interface HighlightSummary {
 
 export interface HighlightsResponse {
   username: string;
-  /** Whether the backend has a sessionid cookie configured (required for highlights). */
+  /** Whether the backend has a sessionid cookie configured (optional highlight fallback). */
   auth_configured: boolean;
   note?: string;
   highlights: HighlightSummary[];

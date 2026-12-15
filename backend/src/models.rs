@@ -91,7 +91,8 @@ pub struct HighlightSummary {
 #[derive(Debug, Serialize)]
 pub struct HighlightsResponse {
     pub username: String,
-    /// Whether a sessionid cookie is configured — highlights need one.
+    /// Whether a sessionid cookie is configured — an optional fallback for the
+    /// highlight tray (private accounts, trays over ten albums).
     pub auth_configured: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
