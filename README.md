@@ -12,9 +12,9 @@ A full-stack web app to download publicly available Instagram media:
 - **Photos** (including every item of a carousel)
 - **Reel thumbnails**
 - **Profile pictures** (HD when available)
-- **Stories** (no login needed — resolved through the Toolzin engine below)
-- **Story highlights** — every highlight album of a profile, with all its items (no login
-  needed either)
+- **Stories** (no login needed — resolved through the SaveClip engine below)
+- **Story highlights** — the album tray for any public profile, and every album by ID with
+  all its items (no login needed — both come from Instagram's logged-out pages)
 - **Not following back** — accounts a user follows that don't follow them back (requires a
   session; the target must be public or followed by the session account). Instagram
   reshuffles these lists on every page, so each list is walked several times and merged;
@@ -37,16 +37,19 @@ browser's TLS/HTTP2 fingerprint — and tries multiple extraction strategies per
 (private JSON API → GraphQL → embed page → og: meta tags). Media is proxied through the
 backend (`/download`) so the browser downloads files without CORS problems.
 
-**Primary engine: [Toolzin](https://toolzin.com/tools/instagram-downloader/).** Posts,
-stories, and highlights are resolved by Toolzin's infrastructure, so no Instagram session
-of ours is needed and no request from this server reaches Instagram for them. The backend
-mints the per-page-load request token from their tool page, POSTs the link, and parses the
-base64-encoded CDN URLs out of the returned download links — all rate-limit aware (their
-per-IP limit is honored: calls are spaced, and a limit response waits and retries once).
-The built-in `wreq` extractors remain as fallback. Caveats of this engine: no captions or
-author metadata on posts, and Toolzin may change or withdraw the tool at any time (their
-own page has carried a "deactivated due to policy restrictions" notice) — if it goes away,
-set `IG_SESSIONID` to restore the built-in path.
+**Primary engine: [SaveClip](https://saveclip.app/en8/) (formerly SaveInsta).** Posts and
+stories are resolved by SaveClip's infrastructure, so no Instagram session of ours is
+needed and no request from this server reaches Instagram for them. The backend mints the
+per-page-load `k_token`/`k_exp` pair from their tool page, fetches a short-lived clearance
+token from their `userverify` endpoint, POSTs the link to their search API, and decodes the
+real CDN URLs out of the JWT-wrapped download links — all paced to stay clear of their
+per-IP limits. Highlight trays and albums skip SaveClip: the logged-out Instagram profile
+page embeds the tray (`lox_highlights_connection`) and the highlight page embeds the full
+reel, so both work anonymously (SaveClip stays as an album fallback). The built-in `wreq`
+extractors remain as a further fallback. Caveats of the SaveClip engine: no captions or
+author metadata on posts; Instagram caps the logged-out tray at the ten albums it shows
+logged-out (a session pages further); and SaveClip may change or withdraw the tool at any
+time — if it goes away, set `IG_SESSIONID` to restore the built-in path.
 
 ## Quickstart
 
@@ -75,7 +78,7 @@ session status (`/api/session`).
 | Variable       | Where     | Purpose                                                        |
 | -------------- | --------- | -------------------------------------------------------------- |
 | `PORT`         | backend   | Port the API listens on (default `8080`)                       |
-| `IG_SESSIONID` | backend   | Instagram `sessionid` cookie — optional fallback when Toolzin is down/unavailable |
+| `IG_SESSIONID` | backend   | Instagram `sessionid` cookie — optional; a fallback extractor, private accounts, the non-followers lookup, and paging past ten highlight albums |
 | `LOOKUP_TOKEN` | backend   | Shared secret for "Not Following Back"; unset = feature off    |
 | `BACKEND_URL`  | frontend  | Where the Next.js proxy forwards API calls (default `:8080`)   |
 
@@ -84,11 +87,12 @@ The backend reads a local `backend/.env` file (see `.env.example`) — set varia
 
 ### Optional: a session as fallback (use a burner account)
 
-With the Toolzin engine active, no Instagram session is needed. Set one only if you want
-the built-in extractors to keep working when Toolzin is down, or for **private accounts**
-(which require the configured session to follow them). If you do, use a **throwaway
-account — never your personal one**: automated traffic can get an account suspended, and a
-burner contains that blast radius.
+With the SaveClip engine active, no Instagram session is needed for posts, stories, or
+highlights. Set one only if you want the built-in extractors to keep working when
+SaveClip is down, to page past the first ten highlight albums on public profiles, or for
+**private accounts** (which require the configured session to follow them). If you do,
+use a **throwaway account — never your personal one**: automated traffic can get an
+account suspended, and a burner contains that blast radius.
 
 1. Create a disposable Instagram account and log in with it in your browser. Skip the
    profile setup, and never use it for likes, follows or comments.
@@ -177,13 +181,13 @@ All `/download` requests are restricted to Instagram CDN hosts (`*.cdninstagram.
   Service and creators' copyright — get permission before reusing anything.
 - Extraction depends on Instagram's unauthenticated endpoints; they change without notice and
   some networks/IPs get rate-limited. The UI surfaces those errors verbatim.
-- Posts, stories, and highlights resolve through the Toolzin engine, which is rate-limited
-  per IP (~a burst of 4–5 requests, then roughly 95–100s of cooldown — the backend waits
-  and retries once automatically). It offers no captions or author metadata, and it can be
-  withdrawn at any time; `IG_SESSIONID` restores the built-in extractors.
-- Stories and highlights required the `sessionid` cookie for the built-in extractors, by
-  Instagram's design — the Toolzin engine does not.
-  Highlight downloads are covered by the same personal-use/copyright caveat.
+- Posts and stories resolve through the SaveClip engine, which paces calls to stay clear
+  of its per-IP limits and retries its anti-bot challenge once. It offers no captions or
+  author metadata, and it can be withdrawn at any time. Highlight trays and albums come
+  from Instagram's logged-out pages instead; the tray is capped at the ten albums
+  Instagram shows logged-out. `IG_SESSIONID` restores the built-in extractors and pages
+  the full tray.
+- Highlight downloads are covered by the same personal-use/copyright caveat.
 
 ## License
 

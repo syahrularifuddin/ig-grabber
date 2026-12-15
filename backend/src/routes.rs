@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::config::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::ig::toolzin;
+use crate::ig::saveclip;
 use crate::ig::util::{sanitize_username, valid_shortcode};
 use crate::ig::{friendship, highlight, post, profile, story};
 use crate::models::{
@@ -58,7 +58,7 @@ async fn get_profile(
     // no longer embeds the user object and web_profile_info is retired.
     // Anonymous fetches work from residential IPs but Instagram answers
     // datacenter IPs with login redirects, so both paths fall back to the
-    // Toolzin DP (picture only) before giving up.
+    // SaveClip DP (picture only) before giving up.
     let s = state.session.read().expect("session lock poisoned").clone();
     let prof = match s.session_id.as_deref() {
         Some(_) => {
@@ -83,8 +83,8 @@ async fn get_profile(
     let prof = match prof {
         Ok(p) => p,
         Err(err) => {
-            tracing::warn!(username, error = ?err, "direct profile fetch failed — trying toolzin dp");
-            toolzin::profile_dp(&state.toolzin, &username).await?
+            tracing::warn!(username, error = ?err, "direct profile fetch failed — trying saveclip dp");
+            saveclip::profile_dp(&state.saveclip, &username).await?
         }
     };
     Ok(Json(prof))
@@ -98,11 +98,11 @@ async fn get_post(
         return Err(ApiError::BadRequest("invalid post shortcode".into()));
     }
     tracing::info!(shortcode, "post request");
-    // Toolzin engine first — it needs no Instagram session on our side. Our
+    // SaveClip engine first — it needs no Instagram session on our side. Our
     // own extractor (session/graphql/embed/og) is the fallback.
-    match toolzin::post(&state.toolzin, &shortcode, &["reel", "photo"]).await {
+    match saveclip::post(&state.saveclip, &shortcode, &["reel", "photo"]).await {
         Ok(p) => return Ok(Json(p)),
-        Err(err) => tracing::warn!(shortcode, error = ?err, "toolzin post extraction failed"),
+        Err(err) => tracing::warn!(shortcode, error = ?err, "saveclip post extraction failed"),
     }
     Ok(Json(post::fetch_post(&state, &shortcode).await?))
 }
@@ -192,11 +192,11 @@ async fn get_stories(
         state.pace_authed().await;
     }
     tracing::info!(username, "stories request");
-    // Toolzin resolves stories on its own infrastructure — try it before the
+    // SaveClip resolves stories on its own infrastructure — try it before the
     // session-backed graphql path.
-    match toolzin::stories(&state.toolzin, &username).await {
+    match saveclip::stories(&state.saveclip, &username).await {
         Ok(s) => return Ok(Json(s)),
-        Err(err) => tracing::warn!(username, error = ?err, "toolzin stories failed"),
+        Err(err) => tracing::warn!(username, error = ?err, "saveclip stories failed"),
     }
     Ok(Json(
         story::fetch_stories(&state, &username, session).await?,
@@ -221,11 +221,8 @@ async fn get_highlights(
         state.pace_authed().await;
     }
     tracing::info!(username, "highlights request");
-    // Toolzin serves the highlight tray without a session on our side.
-    match toolzin::highlights(&state.toolzin, &username).await {
-        Ok(h) => return Ok(Json(h)),
-        Err(err) => tracing::warn!(username, error = ?err, "toolzin highlights failed"),
-    }
+    // The tray is read from the anonymous profile page; the session-backed
+    // graphql path is only a fallback for private accounts and large trays.
     Ok(Json(
         highlight::fetch_highlights(&state, &username, session).await?,
     ))
@@ -251,14 +248,19 @@ async fn get_highlight(
         state.pace_authed().await;
     }
     tracing::info!(highlight_id, "highlight request");
-    // Toolzin serves highlight albums without a session on our side.
-    match toolzin::highlight(&state.toolzin, &highlight_id).await {
+    // The logged-out highlight page embeds the reel; the session API is only a
+    // fallback. SaveClip is the last resort when both miss.
+    match highlight::fetch_highlight(&state, &highlight_id, session).await {
         Ok(h) => return Ok(Json(h)),
-        Err(err) => tracing::warn!(highlight_id, error = ?err, "toolzin highlight failed"),
+        Err(err) => tracing::warn!(highlight_id, error = ?err, "highlight page extraction failed"),
     }
-    Ok(Json(
-        highlight::fetch_highlight(&state, &highlight_id, session).await?,
-    ))
+    match saveclip::highlight(&state.saveclip, &highlight_id).await {
+        Ok(h) => Ok(Json(h)),
+        Err(err) => {
+            tracing::warn!(highlight_id, error = ?err, "saveclip highlight failed");
+            Err(err)
+        }
+    }
 }
 
 async fn get_non_followers(

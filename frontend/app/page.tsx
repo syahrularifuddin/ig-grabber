@@ -248,7 +248,7 @@ export default function Home() {
             >
               <span className="chip-dot" />
               {!session.configured
-                ? "no session — Toolzin engine active"
+                ? "no session — SaveClip engine active"
                 : session.valid
                   ? "session active"
                   : "session expired — renew"}
@@ -551,12 +551,12 @@ export default function Home() {
                 </div>
               )}
             </>
-          ) : highlights && !highlights.auth_configured ? (
+          ) : highlights && !highlights.auth_configured && highlights.highlights.length === 0 ? (
             <div className="notice">
-              <strong>Highlights need a login session.</strong> Highlights are fetched
-              through Instagram&apos;s private API, so the backend needs a{" "}
-              <code>sessionid</code> cookie from a <strong>throwaway account</strong>:
-              log in to instagram.com, copy the <code>sessionid</code> cookie (DevTools →
+              <strong>Couldn&apos;t read the highlights anonymously.</strong> Instagram
+              sometimes serves a login wall or rate-limits the server — try again in a
+              minute. A session is optional; private accounts always need one: log in to
+              instagram.com, copy the <code>sessionid</code> cookie (DevTools →
               Application → Cookies), then click the session chip at the top and paste it
               — or put <code>IG_SESSIONID</code> in <code>backend/.env</code>.
             </div>
@@ -711,8 +711,9 @@ function SessionPanel({
   return (
     <form className="session-panel" onSubmit={saveSession}>
       <label>
-        Optional — downloads work without this through the Toolzin engine; a session only
-        powers the fallback extractor (and private accounts). Paste the current{" "}
+        Optional — downloads work without this through the SaveClip engine; a session only
+        powers the fallback extractor (and private accounts, and the highlight tray). Paste
+        the current{" "}
         <code>sessionid</code> cookie value — DevTools (F12) → Application → Cookies →
         instagram.com → <code>sessionid</code>. It replaces the old one in place; no
         restart needed. Use a <strong>throwaway account</strong>: automated traffic can
