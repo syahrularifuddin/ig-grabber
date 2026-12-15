@@ -36,6 +36,16 @@ pub async fn fetch_highlights(
         Err(err) => tracing::warn!(username, error = ?err, "anonymous highlight tray failed"),
     }
 
+    // Instagram gates its HTML pages for datacenter IPs (rate limit / login
+    // shell), so fall back to the public resolver when SSR yielded nothing.
+    match fetch_tray_resolver(&state.http, username).await {
+        Ok(mut tray) => {
+            tray.auth_configured = has_session;
+            return Ok(tray);
+        }
+        Err(err) => tracing::warn!(username, error = ?err, "resolver highlight tray failed"),
+    }
+
     if !has_session {
         return Err(ApiError::Upstream(format!(
             "could not load highlights for @{username} — Instagram served no profile data (unknown user, login gate, or rate limit); try again shortly"
@@ -124,6 +134,68 @@ async fn fetch_tray_public(
         return Ok(None);
     };
     Ok(tray_from_user(&user, username))
+}
+
+/// Read the tray through the public `instastoryspy.io` resolver. It fetches
+/// from its own IPs, so it keeps working when Instagram rate-limits this host.
+async fn fetch_tray_resolver(http: &wreq::Client, username: &str) -> ApiResult<HighlightsResponse> {
+    let payload = serde_json::json!({ "input": username, "type": "profile" }).to_string();
+    let resp = http
+        .post("https://instastoryspy.io/api/resolve")
+        .header("content-type", "application/json")
+        .header("accept", "application/x-ndjson")
+        .header("origin", "https://instastoryspy.io")
+        .header("referer", "https://instastoryspy.io/highlights-viewer")
+        .body(payload)
+        .send()
+        .await
+        .map_err(|_| ApiError::Upstream("highlight resolver request failed".into()))?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .map_err(|_| ApiError::Upstream("could not read the highlight resolver response".into()))?;
+    let body: Value = serde_json::from_str(&text)
+        .map_err(|_| ApiError::Upstream("highlight resolver returned non-JSON".into()))?;
+    if status == 200 && body["kind"].as_str() == Some("profile") {
+        return Ok(tray_from_resolver(&body, username));
+    }
+    let msg = body["message"]
+        .as_str()
+        .or_else(|| body["code"].as_str())
+        .unwrap_or("request rejected");
+    Err(ApiError::Upstream(format!(
+        "highlight resolver failed (HTTP {status}): {msg}"
+    )))
+}
+
+/// Map the resolver's profile payload to a highlights response.
+fn tray_from_resolver(body: &Value, fallback_username: &str) -> HighlightsResponse {
+    let name = body["user"]["username"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_username)
+        .to_string();
+    let highlights = body["highlights"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(summary_from_resolver).collect())
+        .unwrap_or_default();
+    HighlightsResponse {
+        username: name,
+        auth_configured: false,
+        note: None,
+        highlights,
+    }
+}
+
+fn summary_from_resolver(v: &Value) -> Option<HighlightSummary> {
+    let id = value_to_string(&v["id"])?;
+    Some(HighlightSummary {
+        id,
+        title: v["caption"].as_str().unwrap_or_default().to_string(),
+        cover_url: v["previewUrl"].as_str().map(str::to_string),
+        item_count: None,
+    })
 }
 
 /// Map the SSR user object (`xig_user_by_username`) to a highlights response.
@@ -460,6 +532,41 @@ mod tests {
         });
         let r = tray_from_user(&private, "x").unwrap();
         assert!(r.note.unwrap().contains("private"));
+    }
+
+    #[test]
+    fn maps_resolver_tray() {
+        let body = json!({
+            "kind": "profile",
+            "user": {"username": "nasa"},
+            "highlights": [
+                {
+                    "id": "18418674406093901",
+                    "caption": "Roman’s POV",
+                    "previewUrl": "https://cdn.example/cover.jpg",
+                    "type": "video"
+                },
+                {
+                    "id": 18145966027591735u64,
+                    "caption": null,
+                    "previewUrl": null
+                }
+            ]
+        });
+        let r = tray_from_resolver(&body, "fallback");
+        assert_eq!(r.username, "nasa");
+        assert!(!r.auth_configured);
+        assert!(r.note.is_none());
+        assert_eq!(r.highlights.len(), 2);
+        assert_eq!(r.highlights[0].id, "18418674406093901");
+        assert_eq!(r.highlights[0].title, "Roman’s POV");
+        assert_eq!(
+            r.highlights[0].cover_url.as_deref(),
+            Some("https://cdn.example/cover.jpg")
+        );
+        assert_eq!(r.highlights[1].id, "18145966027591735");
+        assert_eq!(r.highlights[1].title, "");
+        assert!(r.highlights[1].cover_url.is_none());
     }
 
     #[test]

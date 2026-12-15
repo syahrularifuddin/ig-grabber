@@ -255,9 +255,13 @@ async fn get_highlight(
         Err(err) => tracing::warn!(highlight_id, error = ?err, "highlight page extraction failed"),
     }
     match saveclip::highlight(&state.saveclip, &highlight_id).await {
+        Ok(h) => return Ok(Json(h)),
+        Err(err) => tracing::warn!(highlight_id, error = ?err, "saveclip highlight failed"),
+    }
+    match saveclip::highlight(&state.saveinsta, &highlight_id).await {
         Ok(h) => Ok(Json(h)),
         Err(err) => {
-            tracing::warn!(highlight_id, error = ?err, "saveclip highlight failed");
+            tracing::warn!(highlight_id, error = ?err, "saveinsta highlight failed");
             Err(err)
         }
     }

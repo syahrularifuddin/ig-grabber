@@ -65,6 +65,8 @@ pub struct AppState {
     pub fb_dtsg: Arc<tokio::sync::Mutex<Option<String>>>,
     /// SaveClip-backed extraction engine (no Instagram session needed).
     pub saveclip: std::sync::Arc<saveclip::Engine>,
+    /// SaveInsta sibling engine; resolves albums SaveClip returns empty for.
+    pub saveinsta: std::sync::Arc<saveclip::Engine>,
     /// Timestamp of the last session-authenticated call (see `pace_authed`).
     last_authed: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
     pub port: u16,
@@ -89,6 +91,7 @@ impl AppState {
             session: Arc::new(RwLock::new(SessionState::new(session_id))),
             fb_dtsg: Arc::new(tokio::sync::Mutex::new(None)),
             saveclip: Arc::new(saveclip::Engine::new()),
+            saveinsta: Arc::new(saveclip::Engine::saveinsta()),
             last_authed: Arc::new(tokio::sync::Mutex::new(None)),
             port,
         }
