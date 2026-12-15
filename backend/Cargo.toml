@@ -10,8 +10,8 @@ wreq = { version = "0.16", features = ["form", "stream", "gzip", "brotli", "defl
 wreq-util = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.22"
+base64 = "0.23"
 url = "2"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-http = { version = "0.7", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
