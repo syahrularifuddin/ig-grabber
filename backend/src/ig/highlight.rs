@@ -151,12 +151,30 @@ async fn fetch_tray_resolver(http: &wreq::Client, username: &str) -> ApiResult<H
         .await
         .map_err(|_| ApiError::Upstream("highlight resolver request failed".into()))?;
     let status = resp.status().as_u16();
-    let text = resp
-        .text()
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let bytes = resp
+        .bytes()
         .await
         .map_err(|_| ApiError::Upstream("could not read the highlight resolver response".into()))?;
-    let body: Value = serde_json::from_str(&text)
-        .map_err(|_| ApiError::Upstream("highlight resolver returned non-JSON".into()))?;
+    let snippet = String::from_utf8_lossy(&bytes[..bytes.len().min(120)]).replace('\n', " ");
+    let Ok(text) = std::str::from_utf8(&bytes).map(str::to_string) else {
+        return Err(ApiError::Upstream(format!(
+            "highlight resolver returned non-UTF-8 (HTTP {status}, {content_type}): {snippet}"
+        )));
+    };
+    let body: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(ApiError::Upstream(format!(
+                "highlight resolver returned non-JSON (HTTP {status}, {content_type}): {snippet}"
+            )))
+        }
+    };
     if status == 200 && body["kind"].as_str() == Some("profile") {
         return Ok(tray_from_resolver(&body, username));
     }
