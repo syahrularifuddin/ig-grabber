@@ -24,8 +24,32 @@ use crate::models::{
     HighlightResponse, MediaItem, PostResponse, ProfileResponse, StoryItem, StoryResponse,
 };
 
-const TOOL_PAGE: &str = "https://saveclip.app/en8/";
-const USERVERIFY: &str = "https://saveclip.app/api/userverify";
+/// One SaveClip-family site: the tool page that mints the per-load tokens,
+/// the verification endpoint, and the origin used for the CORS headers.
+#[derive(Clone, Copy)]
+struct Site {
+    name: &'static str,
+    tool_page: &'static str,
+    userverify: &'static str,
+    origin: &'static str,
+}
+
+/// Primary engine — posts, stories, DPs, and most highlight albums.
+const SAVECLIP: Site = Site {
+    name: "saveclip",
+    tool_page: "https://saveclip.app/en8/",
+    userverify: "https://saveclip.app/api/userverify",
+    origin: "https://saveclip.app",
+};
+
+/// Secondary engine from the same family. Its album resolver succeeds on
+/// albums SaveClip returns empty for.
+const SAVEINSTA: Site = Site {
+    name: "saveinsta",
+    tool_page: "https://saveinsta.to/en1/highlights",
+    userverify: "https://saveinsta.to/api/userverify",
+    origin: "https://saveinsta.to",
+};
 
 /// Floor between engine calls. SaveClip rate-limits per IP; pacing keeps
 /// steady-state traffic from walking into the limit.
@@ -33,14 +57,26 @@ const PACE: Duration = Duration::from_secs(2);
 
 /// Serializes engine calls and remembers when the last one finished, so a
 /// burst of API requests queues instead of tripping the per-IP limit.
-#[derive(Default)]
 pub struct Engine {
     gate: tokio::sync::Mutex<Option<Instant>>,
+    site: Site,
 }
 
 impl Engine {
     pub fn new() -> Self {
-        Self::default()
+        Self::for_site(SAVECLIP)
+    }
+
+    /// SaveInsta's album resolver — same flow, different host.
+    pub fn saveinsta() -> Self {
+        Self::for_site(SAVEINSTA)
+    }
+
+    fn for_site(site: Site) -> Self {
+        Self {
+            gate: tokio::sync::Mutex::new(None),
+            site,
+        }
     }
 }
 
@@ -70,20 +106,25 @@ async fn request_inner(engine: &Engine, target: &str, allow_empty: bool) -> ApiR
         // tool-page session across mint → userverify → search, and a stale
         // pair comes back as the anti-bot script.
         let http = build_client(None, None);
-        let minted = mint(&http).await?;
-        let cftoken = userverify(&http, target).await?;
-        let html = search(&http, &minted, &cftoken, target).await?;
+        let minted = mint(&http, engine.site).await?;
+        let cftoken = userverify(&http, engine.site, target).await?;
+        let html = search(&http, engine.site, &minted, &cftoken, target).await?;
         *engine.gate.lock().await = Some(Instant::now());
 
         match resolve(&html, allow_empty) {
             Outcome::Done(resolved) => return Ok(resolved),
             Outcome::Handshake if attempt < 2 => {
-                tracing::debug!(target, "saveclip served its anti-bot script — re-minting");
+                tracing::debug!(
+                    target,
+                    site = engine.site.name,
+                    "saveclip served its anti-bot script — re-minting"
+                );
             }
             Outcome::Handshake => {
-                return Err(ApiError::Upstream(
-                    "saveclip keeps serving its anti-bot challenge — try again shortly".into(),
-                ))
+                return Err(ApiError::Upstream(format!(
+                    "{} keeps serving its anti-bot challenge — try again shortly",
+                    engine.site.name
+                )))
             }
             Outcome::Failed(msg) => return Err(ApiError::Upstream(msg)),
         }
@@ -130,7 +171,7 @@ fn resolve(html: &str, allow_empty: bool) -> Outcome {
         return if allow_empty {
             Outcome::Done(html.to_string())
         } else {
-            Outcome::Failed("saveclip returned no media for this link".into())
+            Outcome::Failed("the media engine returned no media for this link".into())
         };
     }
     Outcome::Done(html.to_string())
@@ -279,29 +320,32 @@ fn quoted_value(html: &str, name: &str) -> Option<String> {
 
 /// GET the tool page and pull out the per-load token pair plus the search
 /// endpoint (the host part rotates between deploys, e.g. `v3.`).
-async fn mint(http: &Client) -> ApiResult<Minted> {
+async fn mint(http: &Client, site: Site) -> ApiResult<Minted> {
     let resp = http
-        .get(TOOL_PAGE)
+        .get(site.tool_page)
         .header("accept", "text/html,application/xhtml+xml,*/*;q=0.8")
         .send()
         .await
-        .map_err(|_| ApiError::Upstream("could not reach saveclip".into()))?;
+        .map_err(|_| ApiError::Upstream(format!("could not reach {}", site.name)))?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(ApiError::Upstream(format!(
-            "saveclip tool page failed (HTTP {status})"
+            "{} tool page failed (HTTP {status})",
+            site.name
         )));
     }
     let html = resp
         .text()
         .await
-        .map_err(|_| ApiError::Upstream("could not read the saveclip tool page".into()))?;
-    let endpoint = quoted_value(&html, "k_url_search")
-        .ok_or_else(|| ApiError::Upstream("saveclip page carried no search endpoint".into()))?;
+        .map_err(|_| ApiError::Upstream(format!("could not read the {} tool page", site.name)))?;
+    let endpoint = quoted_value(&html, "k_url_search").ok_or_else(|| {
+        ApiError::Upstream(format!("{} page carried no search endpoint", site.name))
+    })?;
     let k_exp = quoted_value(&html, "k_exp")
-        .ok_or_else(|| ApiError::Upstream("saveclip page carried no token expiry".into()))?;
-    let k_token = quoted_value(&html, "k_token")
-        .ok_or_else(|| ApiError::Upstream("saveclip page carried no request token".into()))?;
+        .ok_or_else(|| ApiError::Upstream(format!("{} page carried no token expiry", site.name)))?;
+    let k_token = quoted_value(&html, "k_token").ok_or_else(|| {
+        ApiError::Upstream(format!("{} page carried no request token", site.name))
+    })?;
     Ok(Minted {
         endpoint,
         k_exp,
@@ -316,30 +360,38 @@ struct Minted {
 }
 
 /// Ask for a short-lived clearance token bound to the target URL.
-async fn userverify(http: &Client, target: &str) -> ApiResult<String> {
+async fn userverify(http: &Client, site: Site, target: &str) -> ApiResult<String> {
     let resp = http
-        .post(USERVERIFY)
+        .post(site.userverify)
         .header("x-requested-with", "XMLHttpRequest")
-        .header("origin", "https://saveclip.app")
-        .header("referer", TOOL_PAGE)
+        .header("origin", site.origin)
+        .header("referer", site.tool_page)
         .form(&[("url", target)])
         .send()
         .await
-        .map_err(|_| ApiError::Upstream("saveclip verification failed".into()))?;
+        .map_err(|_| ApiError::Upstream(format!("{} verification failed", site.name)))?;
     let body: serde_json::Value = resp
         .text()
         .await
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .ok_or_else(|| ApiError::Upstream("could not read the saveclip verification".into()))?;
+        .ok_or_else(|| {
+            ApiError::Upstream(format!("could not read the {} verification", site.name))
+        })?;
     body["token"]
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| ApiError::Upstream("saveclip verification carried no token".into()))
+        .ok_or_else(|| ApiError::Upstream(format!("{} verification carried no token", site.name)))
 }
 
 /// POST the search: the response JSON carries the result HTML in `data`.
-async fn search(http: &Client, minted: &Minted, cftoken: &str, target: &str) -> ApiResult<String> {
+async fn search(
+    http: &Client,
+    site: Site,
+    minted: &Minted,
+    cftoken: &str,
+    target: &str,
+) -> ApiResult<String> {
     let form = [
         ("k_exp", minted.k_exp.as_str()),
         ("k_token", minted.k_token.as_str()),
@@ -348,27 +400,28 @@ async fn search(http: &Client, minted: &Minted, cftoken: &str, target: &str) -> 
         ("lang", "en"),
         ("v", "v2"),
         ("cftoken", cftoken),
+        ("html", ""),
     ];
     let resp = http
         .post(minted.endpoint.as_str())
         .header("x-requested-with", "XMLHttpRequest")
-        .header("origin", "https://saveclip.app")
-        .header("referer", TOOL_PAGE)
+        .header("origin", site.origin)
+        .header("referer", site.tool_page)
         .form(&form)
         .send()
         .await
-        .map_err(|_| ApiError::Upstream("saveclip request failed".into()))?;
+        .map_err(|_| ApiError::Upstream(format!("{} request failed", site.name)))?;
     let body: serde_json::Value = resp
         .text()
         .await
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .ok_or_else(|| ApiError::Upstream("could not read the saveclip response".into()))?;
+        .ok_or_else(|| ApiError::Upstream(format!("could not read the {} response", site.name)))?;
     if body["status"].as_str() != Some("ok") {
         let msg = body["mess"]
             .as_str()
             .map(strip_tags)
-            .unwrap_or_else(|| "saveclip rejected the request".into());
+            .unwrap_or_else(|| format!("{} rejected the request", site.name));
         return Err(ApiError::Upstream(msg));
     }
     Ok(body["data"].as_str().unwrap_or_default().to_string())
@@ -470,18 +523,31 @@ fn decode_proxy(href: &str) -> Option<String> {
 }
 
 /// JWT segments are unpadded base64url, but some deploys hand out the
-/// standard alphabet — accept both.
+/// standard alphabet — accept both, with or without padding.
 fn b64_decode(segment: &str) -> Option<Vec<u8>> {
-    let pad = |s: &str, e: base64::engine::GeneralPurpose| {
-        let mut owned = s.to_string();
-        while !owned.len().is_multiple_of(4) {
-            owned.push('=');
-        }
-        e.decode(owned.as_bytes()).ok()
-    };
-    let url = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let std = base64::engine::general_purpose::STANDARD;
-    pad(segment, url).or_else(|| pad(segment, std))
+    let trimmed = segment.trim_end_matches('=');
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(trimmed)
+        .ok()
+        .or_else(|| {
+            base64::engine::general_purpose::STANDARD_NO_PAD
+                .decode(trimmed)
+                .ok()
+        })
+        .or_else(|| {
+            let mut padded = trimmed.to_string();
+            while !padded.len().is_multiple_of(4) {
+                padded.push('=');
+            }
+            base64::engine::general_purpose::URL_SAFE
+                .decode(padded.as_bytes())
+                .ok()
+                .or_else(|| {
+                    base64::engine::general_purpose::STANDARD
+                        .decode(padded.as_bytes())
+                        .ok()
+                })
+        })
 }
 
 /// JWTs arrive percent-encoded inside the href (`%2B` for `+` and so on).
@@ -866,5 +932,20 @@ eval(function(h,u,n,t,e,r){r="";for(;;){}}("baaaaba",1,"abcdefghi",1,2,1))"#;
         assert_eq!(quoted_value(html, "k_exp").as_deref(), Some("1796877046"));
         assert_eq!(quoted_value(html, "k_token").as_deref(), Some("abc123"));
         assert_eq!(quoted_value(html, "k_missing"), None);
+    }
+
+    #[test]
+    fn decodes_unpadded_jwt_with_url_safe_chars() {
+        // Payload length not a multiple of 4 and carrying URL-safe `_`.
+        let payload = r#"{"url":"https://cdn.example/a?b=1&c=2","filename":"f.mp4"}"#;
+        let enc = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload);
+        assert_ne!(enc.len() % 4, 0);
+        assert!(enc.contains('_'));
+        let token = format!("hdr.{enc}.sig");
+        let href = format!("https://dl.snapcdn.app/saveinsta?token={token}&x=1");
+        assert_eq!(
+            decode_proxy(&href).as_deref(),
+            Some("https://cdn.example/a?b=1&c=2")
+        );
     }
 }
