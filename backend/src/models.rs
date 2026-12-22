@@ -155,6 +155,6 @@ pub struct UnfollowersResponse {
 
 #[derive(Debug, Serialize)]
 pub struct ExportComparison {
-    pub snapshots: Vec<crate::exportdiff::ExportSnapshot>,
+    pub snapshots: Vec<crate::exportdiff::SnapshotMeta>,
     pub diff: Option<crate::exportdiff::ExportDiff>,
 }

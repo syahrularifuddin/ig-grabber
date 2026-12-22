@@ -108,38 +108,37 @@ impl Store {
     /// Record a count reading. Returns the drop event when the count went
     /// down since the previous reading.
     pub fn record(&self, username: &str, count: u64, now: i64) -> Option<UnfollowEvent> {
-        let (snapshot, event) = {
-            let mut guard = self.inner.lock().expect("unfollowers lock poisoned");
-            let user = guard.users.iter_mut().find(|u| u.username == username)?;
-            let event = apply_check(user, count, now);
-            let snapshot = guard.clone();
-            (snapshot, event)
-        };
-        self.save(&snapshot);
+        let mut guard = self.inner.lock().expect("unfollowers lock poisoned");
+        let user = guard.users.iter_mut().find(|u| u.username == username)?;
+        let event = apply_check(user, count, now);
+        self.save(&guard);
         event
     }
 
     pub fn record_error(&self, username: &str, msg: &str, now: i64) {
-        let snapshot = {
-            let mut guard = self.inner.lock().expect("unfollowers lock poisoned");
-            let Some(user) = guard.users.iter_mut().find(|u| u.username == username) else {
-                return;
-            };
-            user.last_error = Some(msg.to_string());
-            user.last_checked = Some(now);
-            guard.clone()
+        let mut guard = self.inner.lock().expect("unfollowers lock poisoned");
+        let Some(user) = guard.users.iter_mut().find(|u| u.username == username) else {
+            return;
         };
-        self.save(&snapshot);
+        user.last_error = Some(msg.to_string());
+        user.last_checked = Some(now);
+        self.save(&guard);
     }
 
+    /// Serialize the whole store to a temp file and atomically rename it over
+    /// the real one, while still holding the state lock: concurrent mutations
+    /// can never interleave writes, and a crash mid-write leaves the previous
+    /// intact file, not a truncated one.
     fn save(&self, data: &StoreData) {
-        match serde_json::to_string_pretty(data) {
-            Ok(json) => {
-                if let Err(e) = std::fs::write(&self.path, json + "\n") {
-                    tracing::warn!("could not persist unfollowers file: {e}");
-                }
+        let json = match serde_json::to_string_pretty(data) {
+            Ok(json) => json,
+            Err(e) => {
+                tracing::warn!("could not serialize unfollowers store: {e}");
+                return;
             }
-            Err(e) => tracing::warn!("could not serialize unfollowers store: {e}"),
+        };
+        let tmp = self.path.with_extension("json.tmp");
+            tracing::warn!("could not persist unfollowers file: {e}");
         }
     }
 }

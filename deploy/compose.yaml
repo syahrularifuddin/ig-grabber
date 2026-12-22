@@ -15,15 +15,6 @@
 services:
   ig-api:
     image: ghcr.io/syahrularifuddin/ig-grabber/backend:latest
-    # Fails fast instead of silently losing history: if the host directory is
-    # missing or root-owned, the backend (uid 65534) cannot write there and
-    # every save would only log a warning.
-    entrypoint:
-      [
-        "/bin/sh",
-        "-c",
-        "[ -w /app/unfollowers ] || { echo 'unfollowers dir is missing or not writable by uid 65534 — on the VPS run: sudo mkdir -p /opt/ig/unfollowers && sudo chown 65534:65534 /opt/ig/unfollowers' >&2; exit 1; }; exec /usr/local/bin/ig-backend",
-      ]
     # Unfollower watch history + export-comparison snapshots are written under
     # /app/unfollowers (created on the VPS as ./unfollowers, owned by uid 65534)
     # so history survives redeploys.

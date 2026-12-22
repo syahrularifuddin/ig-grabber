@@ -380,15 +380,10 @@ async fn remove_unfollower(
 /// two snapshots exist.
 fn export_response(state: &AppState) -> ExportComparison {
     let snapshots = state.exports.comparison();
-    let diff = if snapshots.len() >= 2 {
-        let (prev, cur) = (
-            &snapshots[snapshots.len() - 2],
-            &snapshots[snapshots.len() - 1],
-        );
-        Some(crate::exportdiff::compare(prev, cur))
-    } else {
-        None
-    };
+    let diff = state
+        .exports
+        .last_two()
+        .map(|(prev, cur)| crate::exportdiff::compare(&prev, &cur));
     ExportComparison { snapshots, diff }
 }
 

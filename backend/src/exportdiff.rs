@@ -31,6 +31,26 @@ pub struct ExportSnapshot {
     pub following: FollowMap,
 }
 
+/// What the API sends for each stored snapshot: just the upload time and the
+/// name counts. The full name maps never leave the server — the diff is
+/// computed there — so a GET cannot dump the account's whole social graph.
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapshotMeta {
+    pub uploaded_at: i64,
+    pub followers: usize,
+    pub following: usize,
+}
+
+impl ExportSnapshot {
+    pub fn meta(&self) -> SnapshotMeta {
+        SnapshotMeta {
+            uploaded_at: self.uploaded_at,
+            followers: self.followers.len(),
+            following: self.following.len(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct NameEntry {
     pub username: String,
@@ -94,28 +114,44 @@ impl ExportStore {
             let keep = data.snapshots.len() - MAX_SNAPSHOTS;
             data.snapshots.drain(..keep);
         }
-        let snapshot = data.clone();
-        drop(data);
-        self.save(&snapshot);
+        self.save(&data);
     }
 
-    /// Newest-to-oldest upload metadata plus the diff of the last two.
-    pub fn comparison(&self) -> Vec<ExportSnapshot> {
+    /// Newest-to-oldest upload metadata plus the diff of the last two. The
+    /// name maps stay server-side: the API exposes metadata only.
+    pub fn comparison(&self) -> Vec<SnapshotMeta> {
         self.inner
             .lock()
             .expect("export lock poisoned")
             .snapshots
-            .clone()
+            .iter()
+            .map(ExportSnapshot::meta)
+            .collect()
     }
 
+    /// The two most recent full snapshots (server-side only — the diff is
+    /// computed over the name maps and only its result is exposed).
+    pub fn last_two(&self) -> Option<(ExportSnapshot, ExportSnapshot)> {
+        let data = self.inner.lock().expect("export lock poisoned");
+        if data.snapshots.len() < 2 {
+            return None;
+        }
+        let n = data.snapshots.len();
+        Some((data.snapshots[n - 2].clone(), data.snapshots[n - 1].clone()))
+    }
+
+    /// Same temp-file + atomic rename as `unfollowers::Store::save`, under the
+    /// state lock so concurrent uploads can never interleave writes.
     fn save(&self, data: &ExportData) {
-        match serde_json::to_string_pretty(data) {
-            Ok(json) => {
-                if let Err(e) = std::fs::write(&self.path, json + "\n") {
-                    tracing::warn!("could not persist export snapshots: {e}");
-                }
+        let json = match serde_json::to_string_pretty(data) {
+            Ok(json) => json,
+            Err(e) => {
+                tracing::warn!("could not serialize export store: {e}");
+                return;
             }
-            Err(e) => tracing::warn!("could not serialize export store: {e}"),
+        };
+        let tmp = self.path.with_extension("json.tmp");
+            tracing::warn!("could not persist export snapshots: {e}");
         }
     }
 }

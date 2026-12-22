@@ -19,6 +19,32 @@ async fn main() {
         )
         .init();
 
+    // Fail fast when persistence cannot work: a missing or root-owned volume
+    // would otherwise silently drop every watch-history/save with only a log
+    // warning (uid 65534 must own the mounted directory).
+    for var in ["UNFOLLOWERS_FILE", "EXPORTS_FILE"] {
+        if let Some(dir) = std::env::var(var)
+            .ok()
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf()))
+            .filter(|d| !d.as_os_str().is_empty())
+        {
+            if !dir.is_dir() {
+                panic!(
+                    "{var} directory {dir:?} does not exist — create it on the host and chown it to uid 65534 (see deploy/compose.yaml)"
+                );
+            }
+            // Real writability probe: running as nobody, access() lies less than a mode check.
+            let probe = dir.join(".write-probe");
+            if std::fs::write(&probe, b"ok").is_err() {
+                panic!(
+                    "{var} directory {dir:?} is not writable by uid 65534 — on the host run: sudo chown -R 65534:65534 {dir:?}"
+                );
+            }
+            let _ = std::fs::remove_file(&probe);
+        }
+    }
+
     let state = config::AppState::new();
     let port = state.port;
 

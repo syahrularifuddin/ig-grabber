@@ -139,8 +139,8 @@ export interface ExportDiff {
 
 export interface ExportSnapshotMeta {
   uploaded_at: number;
-  followers: Record<string, number>;
-  following: Record<string, number>;
+  followers: number;
+  following: number;
 }
 
 export interface ExportComparison {
