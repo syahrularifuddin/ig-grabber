@@ -413,11 +413,9 @@ async fn remove_unfollower(
 /// Compare the two most recent Instagram export uploads. `diff` is None until
 /// two snapshots exist.
 fn export_response(state: &AppState) -> ExportComparison {
-    let snapshots = state.exports.comparison();
-    let diff = state
-        .exports
-        .last_two()
-        .map(|(prev, cur)| crate::exportdiff::compare(&prev, &cur));
+    // One lock acquisition covers both: a concurrent upload cannot make the
+    // metadata list and the diff describe different snapshot sets.
+    let (snapshots, diff) = state.exports.view();
     ExportComparison { snapshots, diff }
 }
 

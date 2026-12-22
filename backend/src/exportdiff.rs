@@ -16,7 +16,9 @@ const MAX_SNAPSHOTS: usize = 20;
 /// Bound on total stored names across all snapshots: a handful of huge
 /// exports could otherwise hold hundreds of thousands of entries in RAM and
 /// re-serialize them on every upload. The diff only ever needs the newest
-/// pair, so the oldest snapshots are dropped first.
+/// pair, so the oldest snapshots are dropped first. A single snapshot is
+/// bounded only by the upload caps (32 MB raw, 96 MB decompressed); eviction
+/// stops at one snapshot so an oversized upload can never wipe the store.
 const MAX_STORED_ENTRIES: usize = 1_000_000;
 
 /// Cap on decompressed bytes per archive entry. Instagram's follower/following
@@ -187,27 +189,20 @@ impl ExportStore {
         self.save(&data);
     }
 
-    /// Oldest-to-newest upload metadata plus the diff of the last two. The
-    /// name maps stay server-side: the API exposes metadata only.
-    pub fn comparison(&self) -> Vec<SnapshotMeta> {
-        self.inner
-            .lock()
-            .expect("export lock poisoned")
-            .snapshots
-            .iter()
-            .map(ExportSnapshot::meta)
-            .collect()
-    }
-
-    /// The two most recent full snapshots (server-side only — the diff is
-    /// computed over the name maps and only its result is exposed).
-    pub fn last_two(&self) -> Option<(ExportSnapshot, ExportSnapshot)> {
+    /// Snapshot metadata plus the diff of the last two, taken under one lock
+    /// acquisition so a concurrent upload can never make the metadata list
+    /// and the diff describe different snapshot sets.
+    pub fn view(&self) -> (Vec<SnapshotMeta>, Option<ExportDiff>) {
         let data = self.inner.lock().expect("export lock poisoned");
-        if data.snapshots.len() < 2 {
-            return None;
-        }
-        let n = data.snapshots.len();
-        Some((data.snapshots[n - 2].clone(), data.snapshots[n - 1].clone()))
+        let snapshots = data.snapshots.iter().map(ExportSnapshot::meta).collect();
+        let diff = if data.snapshots.len() >= 2 {
+            let n = data.snapshots.len();
+            let diff = compare(&data.snapshots[n - 2], &data.snapshots[n - 1]);
+            Some(diff)
+        } else {
+            None
+        };
+        (snapshots, diff)
     }
 
     /// Same temp-file + atomic rename as `unfollowers::Store::save`, under the
@@ -588,7 +583,7 @@ mod tests {
             ),
             20,
         );
-        let snaps = store.comparison();
+        let (snaps, _) = store.view();
         assert_eq!(
             snaps.len(),
             1,
@@ -623,7 +618,7 @@ mod tests {
             None,
             30,
         );
-        let snaps = store.comparison();
+        let (snaps, _) = store.view();
         assert_eq!(snaps.len(), 3);
         assert_eq!(snaps[2].followers, 1);
         assert_eq!(snaps[2].following, 1, "carried from the previous snapshot");
@@ -643,7 +638,7 @@ mod tests {
             None,
             20,
         );
-        let snaps = store.comparison();
+        let (snaps, _) = store.view();
         assert_eq!(snaps[1].following, 1, "carried, not emptied");
     }
 
