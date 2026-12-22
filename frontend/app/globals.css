@@ -798,6 +798,94 @@ code {
   color: var(--primary-text);
 }
 
+/* ---------- Unfollowers watchlist ---------- */
+
+.watch-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.watch-card {
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: var(--r-card);
+  padding: 14px 16px;
+  margin-bottom: 10px;
+}
+
+.watch-card .author-row {
+  flex-wrap: wrap;
+  margin-bottom: 0;
+}
+
+.watch-card .media-actions {
+  margin-left: auto;
+  display: flex;
+}
+
+.watch-checked {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.watch-error {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 6px 0 0;
+}
+
+.watch-events {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+  font-size: 14px;
+}
+
+.watch-drop {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.watch-date {
+  color: var(--muted);
+  min-width: 170px;
+}
+
+/* ---------- Named comparison (export upload) ---------- */
+
+.export-upload {
+  margin-top: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.export-file {
+  cursor: pointer;
+}
+
+.export-input {
+  display: none;
+}
+
+.export-diff {
+  margin-top: 20px;
+}
+
+.export-section {
+  margin-top: 16px;
+}
+
+.export-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--fg-strong);
+  margin: 0 0 6px;
+}
+
 /* ---------- Highlights ---------- */
 
 .highlight-head {

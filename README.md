@@ -22,6 +22,17 @@ A full-stack web app to download publicly available Instagram media:
   lookup runs at a time, each stops after 5 minutes, and the next must wait 3 minutes.
   The lookup is off until you set `LOOKUP_TOKEN` (any long random string) in the
   backend's `.env`; enter the same value in the tab's token field
+- **Unfollowers** — two ways, both with **no session at all**:
+  - *Watch* — the backend checks each watched username's public follower count every 6
+    hours through Instagram's logged-out profile page and records every drop (when it
+    was detected and what the count went from/to). Adding/stopping watches is gated by
+    the same `LOOKUP_TOKEN`
+  - *Named comparison* — upload Instagram's own "Download your information" export
+    (the zip, JSON format) and the app compares it against previous uploads: the
+    usernames that vanished are your unfollowers, plus new followers, who doesn't
+    follow back, and who you unfollowed — with names, straight from the export
+    Unfollowers are not knowable anonymously — Instagram serves no follower lists
+    without a session — so names only come from the export comparison
 
 ```
 ig/
@@ -79,7 +90,9 @@ session status (`/api/session`).
 | -------------- | --------- | -------------------------------------------------------------- |
 | `PORT`         | backend   | Port the API listens on (default `8080`)                       |
 | `IG_SESSIONID` | backend   | Instagram `sessionid` cookie — optional; a fallback extractor, private accounts, the non-followers lookup, and paging past ten highlight albums |
-| `LOOKUP_TOKEN` | backend   | Shared secret for "Not Following Back"; unset = feature off    |
+| `LOOKUP_TOKEN` | backend   | Shared secret for "Not Following Back" and the Unfollowers watchlist + export uploads; unset = features off |
+| `UNFOLLOWERS_FILE` | backend | Where the unfollower watchlist is stored (default `unfollowers.json`) |
+| `EXPORTS_FILE` | backend    | Where the export-comparison snapshots are stored (default `unfollowers-exports.json`) |
 | `BACKEND_URL`  | frontend  | Where the Next.js proxy forwards API calls (default `:8080`)   |
 
 The backend reads a local `backend/.env` file (see `.env.example`) — set variables once and
@@ -144,6 +157,8 @@ One-time VPS setup (the halosyahrul.com stack must already be running there):
 sudo mkdir -p /opt/ig && sudo chown "$USER" /opt/ig
 cp deploy/.env.example /opt/ig/.env
 sudo chown 65534:65534 /opt/ig/.env   # backend (uid 65534) rewrites it on session renewal
+sudo mkdir -p /opt/ig/unfollowers     # unfollower watch history lives here
+sudo chown 65534:65534 /opt/ig/unfollowers
 # deploy-only SSH key: put its public half in ~/.ssh/authorized_keys
 ```
 
@@ -169,6 +184,11 @@ Rollback: `docker images | grep ig-grabber` to find the previous SHA tag, then
 | `GET /api/highlights/id/{id}`     | Media items of one highlight album             |
 | `GET /api/session`                | Whether the session cookie is configured+valid |
 | `POST /api/session`               | Renew the cookie live (`{"sessionid": "…"}`)   |
+| `GET /api/unfollowers`            | Watched usernames + their follower-drop history |
+| `POST /api/unfollowers`           | Start watching (`{"username": "…"}`, token-gated) |
+| `DELETE /api/unfollowers/{username}` | Stop watching (token-gated)                 |
+| `GET /api/unfollowers/export`     | Export snapshots + named diff of the last two |
+| `POST /api/unfollowers/export`    | Upload an IG data-export zip/json (token-gated) |
 | `GET /download?url=…&filename=…`  | Streams a CDN URL as a file attachment         |
 | `GET /health`                     | Liveness check                                 |
 

@@ -101,6 +101,86 @@ export interface SessionStatus {
   valid: boolean;
 }
 
+export interface UnfollowEvent {
+  /** Unix seconds when the drop was detected (it happened between checks). */
+  detected_at: number;
+  from: number;
+  to: number;
+}
+
+export interface WatchedUser {
+  username: string;
+  first_checked: number;
+  last_checked?: number;
+  last_count?: number;
+  last_error?: string;
+  events: UnfollowEvent[];
+}
+
+export interface UnfollowersResponse {
+  watched: WatchedUser[];
+}
+
+/** One name from an export diff, with when they started following if known. */
+export interface ExportName {
+  username: string;
+  since?: number;
+}
+
+export interface ExportDiff {
+  previous_uploaded_at: number;
+  current_uploaded_at: number;
+  unfollowers: ExportName[];
+  new_followers: ExportName[];
+  i_unfollowed: ExportName[];
+  i_newly_followed: ExportName[];
+  not_following_back: string[];
+}
+
+export interface ExportSnapshotMeta {
+  uploaded_at: number;
+  followers: Record<string, number>;
+  following: Record<string, number>;
+}
+
+export interface ExportComparison {
+  snapshots: ExportSnapshotMeta[];
+  diff: ExportDiff | null;
+}
+
+/** Upload an Instagram "Download your information" zip/json export (raw bytes). */
+export async function uploadExport(
+  file: File,
+  lookupToken: string,
+): Promise<ExportComparison> {
+  const res = await fetch(
+    `/api/unfollowers/export?filename=${encodeURIComponent(file.name)}`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/octet-stream",
+        "x-lookup-token": lookupToken,
+      },
+      body: file,
+    },
+  );
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    // non-JSON error body
+  }
+  if (!res.ok) {
+    const msg = (data as { error?: string } | null)?.error;
+    throw new Error(msg ?? `Upload failed (HTTP ${res.status})`);
+  }
+  return data as ExportComparison;
+}
+
+export function getExportComparison(): Promise<ExportComparison> {
+  return apiGet<ExportComparison>("/api/unfollowers/export");
+}
+
 /** Validate + hot-swap the backend session cookie (no restart needed). */
 export async function updateSession(sessionid: string): Promise<SessionStatus> {
   const res = await fetch("/api/session", {
@@ -191,6 +271,56 @@ export function downloadUrl(url: string, filename: string): string {
  */
 export function proxyImg(url: string, name = "avatar.jpg"): string {
   return downloadUrl(url, name);
+}
+
+/** POST/DELETE through the lookup-token gate (the unfollower watchlist). */
+export async function apiSend<T>(
+  path: string,
+  method: "POST" | "DELETE",
+  lookupToken: string,
+  body?: unknown,
+): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: {
+      "x-lookup-token": lookupToken,
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    // non-JSON error body
+  }
+  if (!res.ok) {
+    const msg = (data as { error?: string } | null)?.error;
+    throw new Error(msg ?? `Request failed (HTTP ${res.status})`);
+  }
+  return data as T;
+}
+
+export function listUnfollowers(): Promise<UnfollowersResponse> {
+  return apiGet<UnfollowersResponse>("/api/unfollowers");
+}
+
+export function addUnfollower(
+  username: string,
+  lookupToken: string,
+): Promise<UnfollowersResponse> {
+  return apiSend("/api/unfollowers", "POST", lookupToken, { username });
+}
+
+export function removeUnfollower(
+  username: string,
+  lookupToken: string,
+): Promise<UnfollowersResponse> {
+  return apiSend(
+    `/api/unfollowers/${encodeURIComponent(username)}`,
+    "DELETE",
+    lookupToken,
+  );
 }
 
 export function fmtCount(n: number): string {

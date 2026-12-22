@@ -1,8 +1,10 @@
 mod config;
 mod error;
+mod exportdiff;
 mod ig;
 mod models;
 mod routes;
+mod unfollowers;
 
 use axum::{routing::get, Router};
 use tower_http::cors::CorsLayer;
@@ -19,6 +21,12 @@ async fn main() {
 
     let state = config::AppState::new();
     let port = state.port;
+
+    // Anonymous unfollower watch — checks every watched username on a loop.
+    {
+        let watcher_state = state.clone();
+        tokio::spawn(async move { unfollowers::run_watcher(watcher_state).await });
+    }
 
     let app: Router<()> = Router::new()
         .route("/health", get(|| async { "ok" }))

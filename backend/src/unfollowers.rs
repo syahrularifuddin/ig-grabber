@@ -1,0 +1,263 @@
+//! Unfollower tracking — with no Instagram session, ever. Instagram never
+//! serves follower *lists* to logged-out clients, so the only signal is the
+//! public follower *count* on the profile page: each watched username is
+//! checked periodically and every drop of the count between two checks is
+//! recorded. Who exactly unfollowed is not knowable anonymously; that would
+//! need a session (see `friendship.rs` for the session-backed lookup).
+
+use std::{path::PathBuf, sync::Mutex, time::Duration};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::AppState;
+use crate::ig::profile;
+
+/// One round per `CHECK_INTERVAL`, with a small pause between usernames — one
+/// anonymous profile fetch per check is as polite as the logged-out page allows.
+const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const STEP_PAUSE: Duration = Duration::from_secs(3);
+/// First round: shortly after startup, late enough that the server is up.
+const STARTUP_DELAY: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnfollowEvent {
+    /// Unix seconds when the drop was detected (it happened between checks).
+    pub detected_at: i64,
+    pub from: u64,
+    pub to: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchedUser {
+    pub username: String,
+    pub first_checked: i64,
+    pub last_checked: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    pub events: Vec<UnfollowEvent>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
+struct StoreData {
+    #[serde(default)]
+    users: Vec<WatchedUser>,
+}
+
+/// Owns the watchlist JSON file. Mutations persist immediately; the file is a
+/// handful of watched usernames, so it is rewritten in full each time.
+pub struct Store {
+    path: PathBuf,
+    inner: Mutex<StoreData>,
+}
+
+impl Store {
+    pub fn new() -> Self {
+        let path =
+            std::env::var("UNFOLLOWERS_FILE").unwrap_or_else(|_| "unfollowers.json".to_string());
+        let data = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        Self {
+            path: PathBuf::from(path),
+            inner: Mutex::new(data),
+        }
+    }
+
+    /// Add a username to the watchlist. False when already watched.
+    pub fn add(&self, username: &str, now: i64) -> bool {
+        let mut data = self.inner.lock().expect("unfollowers lock poisoned");
+        if data.users.iter().any(|u| u.username == username) {
+            return false;
+        }
+        data.users.push(WatchedUser {
+            username: username.to_string(),
+            first_checked: now,
+            last_checked: None,
+            last_count: None,
+            last_error: None,
+            events: Vec::new(),
+        });
+        self.save(&data);
+        true
+    }
+
+    pub fn remove(&self, username: &str) -> bool {
+        let mut data = self.inner.lock().expect("unfollowers lock poisoned");
+        let before = data.users.len();
+        data.users.retain(|u| u.username != username);
+        let removed = data.users.len() != before;
+        if removed {
+            self.save(&data);
+        }
+        removed
+    }
+
+    pub fn usernames(&self) -> Vec<String> {
+        let data = self.inner.lock().expect("unfollowers lock poisoned");
+        data.users.iter().map(|u| u.username.clone()).collect()
+    }
+
+    pub fn snapshot(&self) -> Vec<WatchedUser> {
+        let data = self.inner.lock().expect("unfollowers lock poisoned");
+        data.users.clone()
+    }
+
+    /// Record a count reading. Returns the drop event when the count went
+    /// down since the previous reading.
+    pub fn record(&self, username: &str, count: u64, now: i64) -> Option<UnfollowEvent> {
+        let (snapshot, event) = {
+            let mut guard = self.inner.lock().expect("unfollowers lock poisoned");
+            let user = guard.users.iter_mut().find(|u| u.username == username)?;
+            let event = apply_check(user, count, now);
+            let snapshot = guard.clone();
+            (snapshot, event)
+        };
+        self.save(&snapshot);
+        event
+    }
+
+    pub fn record_error(&self, username: &str, msg: &str, now: i64) {
+        let snapshot = {
+            let mut guard = self.inner.lock().expect("unfollowers lock poisoned");
+            let Some(user) = guard.users.iter_mut().find(|u| u.username == username) else {
+                return;
+            };
+            user.last_error = Some(msg.to_string());
+            user.last_checked = Some(now);
+            guard.clone()
+        };
+        self.save(&snapshot);
+    }
+
+    fn save(&self, data: &StoreData) {
+        match serde_json::to_string_pretty(data) {
+            Ok(json) => {
+                if let Err(e) = std::fs::write(&self.path, json + "\n") {
+                    tracing::warn!("could not persist unfollowers file: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("could not serialize unfollowers store: {e}"),
+        }
+    }
+}
+
+/// Apply one count reading to a watched user. Returns the drop event when the
+/// count went down since the previous reading.
+fn apply_check(user: &mut WatchedUser, count: u64, now: i64) -> Option<UnfollowEvent> {
+    let event = user
+        .last_count
+        .filter(|&prev| prev > count)
+        .map(|prev| UnfollowEvent {
+            detected_at: now,
+            from: prev,
+            to: count,
+        });
+    user.last_count = Some(count);
+    user.last_checked = Some(now);
+    user.last_error = None;
+    if let Some(ev) = &event {
+        user.events.push(ev.clone());
+    }
+    event
+}
+
+/// One anonymous check: read the public profile, note the follower count,
+/// record a drop when the count went down since the last check.
+pub async fn check_one(state: &AppState, username: &str) {
+    let now = now_unix();
+    match profile::fetch_profile(&state.http, username).await {
+        Ok(p) => match p.followers {
+            Some(count) => {
+                if let Some(ev) = state.unfollowers.record(username, count, now) {
+                    tracing::info!(
+                        username,
+                        from = ev.from,
+                        to = ev.to,
+                        "follower count dropped"
+                    );
+                }
+            }
+            None => state.unfollowers.record_error(
+                username,
+                "checked, but Instagram did not expose the follower count this time",
+                now,
+            ),
+        },
+        Err(err) => state
+            .unfollowers
+            .record_error(username, &format!("{err:?}"), now),
+    }
+}
+
+pub async fn run_watcher(state: AppState) {
+    tokio::time::sleep(STARTUP_DELAY).await;
+    loop {
+        let names = state.unfollowers.usernames();
+        if !names.is_empty() {
+            tracing::info!(count = names.len(), "unfollower watch round");
+            for name in &names {
+                check_one(&state, name).await;
+                tokio::time::sleep(STEP_PAUSE).await;
+            }
+        }
+        tokio::time::sleep(CHECK_INTERVAL).await;
+    }
+}
+
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn watched(count: Option<u64>) -> WatchedUser {
+        WatchedUser {
+            username: "nasa".into(),
+            first_checked: 0,
+            last_checked: None,
+            last_count: count,
+            last_error: None,
+            events: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn first_check_records_baseline_without_event() {
+        let mut u = watched(None);
+        assert!(apply_check(&mut u, 1_000, 60).is_none());
+        assert_eq!(u.last_count, Some(1_000));
+        assert_eq!(u.last_checked, Some(60));
+    }
+
+    #[test]
+    fn drop_creates_event_and_increase_does_not() {
+        let mut u = watched(Some(1_001));
+        let ev = apply_check(&mut u, 999, 120).expect("drop must be recorded");
+        assert_eq!((ev.from, ev.to), (1_001, 999));
+        assert_eq!(u.events.len(), 1);
+        assert!(apply_check(&mut u, 1_002, 180).is_none());
+        assert_eq!(u.events.len(), 1);
+    }
+
+    #[test]
+    fn unchanged_count_creates_no_event() {
+        let mut u = watched(Some(999));
+        assert!(apply_check(&mut u, 999, 60).is_none());
+    }
+
+    #[test]
+    fn successful_check_clears_last_error() {
+        let mut u = watched(Some(999));
+        u.last_error = Some("checked, but Instagram did not expose the follower count".into());
+        apply_check(&mut u, 999, 60);
+        assert_eq!(u.last_error, None);
+    }
+}

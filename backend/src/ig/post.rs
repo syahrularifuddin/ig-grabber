@@ -279,7 +279,17 @@ async fn try_embed(http: &wreq::Client, shortcode: &str) -> Option<PostResponse>
 }
 
 fn parse_embed(html: &str, shortcode: &str) -> Option<PostResponse> {
-    // Preferred: the full JSON payload embedded in the page.
+    // Current embed shape: the GraphQL media node (carousel children included)
+    // serialized as a JSON string under `contextJSON`.
+    if let Some(ctx) = find_json_string(html, "contextJSON") {
+        if let Ok(v) = serde_json::from_str::<Value>(&ctx) {
+            if let Ok(post) = media_to_post(shortcode, &v["gql_data"]["shortcode_media"]) {
+                return Some(post);
+            }
+        }
+    }
+
+    // Older shape: the full JSON payload embedded in the page.
     if let Some(raw) = extract_json_object(html, "window.__additionalDataLoaded('extra',") {
         if let Ok(v) = serde_json::from_str::<Value>(raw) {
             let item = &v["items"][0];
@@ -437,6 +447,48 @@ fn parse_share_redirect(location: &str) -> Option<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_carousel_from_embed_context_json() {
+        // Embed pages now carry the media node as a JSON *string* inside a
+        // JSON payload — so the keys appear as \"video_url\" in the HTML.
+        let node = |video: bool, n: u32| {
+            let mut v = serde_json::json!({
+                "is_video": video,
+                "display_url": format!("https://cdn.x/{n}.jpg"),
+                "dimensions": {"width": 720, "height": 900}
+            });
+            if video {
+                v["video_url"] = format!("https://cdn.x/{n}.mp4").into();
+            }
+            serde_json::json!({ "node": v })
+        };
+        let ctx = serde_json::json!({
+            "context": {"type": "GraphSidecar"},
+            "gql_data": {"shortcode_media": {
+                "__typename": "GraphSidecar",
+                "display_url": "https://cdn.x/cover.jpg",
+                "owner": {"username": "someone"},
+                "edge_sidecar_to_children": {"edges": [node(true, 1), node(false, 2), node(false, 3)]}
+            }}
+        })
+        .to_string();
+        let html = format!(
+            "<script>{}</script>",
+            serde_json::json!({ "isSidecar": true, "contextJSON": ctx })
+        );
+
+        let post = parse_embed(&html, "Dg7pdLgkm2r").expect("embed parsed");
+        assert_eq!(post.kind, "carousel");
+        let kinds: Vec<&str> = post.items.iter().map(|i| i.kind.as_str()).collect();
+        assert_eq!(kinds, ["video", "image", "image"]);
+        assert_eq!(post.items[0].url, "https://cdn.x/1.mp4");
+        assert_eq!(
+            post.items[0].thumbnail_url.as_deref(),
+            Some("https://cdn.x/1.jpg")
+        );
+        assert_eq!(post.author_username.as_deref(), Some("someone"));
+    }
 
     #[test]
     fn parses_share_redirect_targets() {
