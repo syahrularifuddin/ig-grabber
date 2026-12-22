@@ -349,8 +349,11 @@ struct UnfollowBody {
 
 /// Start watching a username's public follower count. Mutations go through the
 /// same lookup-token gate as the session-backed follower lookups — a public
-/// deploy must not let anyone turn the server into their watcher. A new watch
-/// gets an immediate first check so the UI shows a count right away.
+/// deploy must not let anyone turn the server into their watcher. The watch
+/// starts with `last_count: None`, so the first check only records the
+/// baseline; the first possible drop event comes on the following check.
+/// An immediate first check is queued through the paced gate, then the
+/// response is returned with the fresh snapshot (count may still be absent).
 async fn add_unfollower(
     State(state): State<AppState>,
     headers: HeaderMap,

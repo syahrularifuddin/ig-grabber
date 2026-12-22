@@ -153,11 +153,13 @@ export default function Home() {
     setUploading(true);
     try {
       setExports(await uploadExport(file, lookupToken.trim()));
-      if (uploadRef.current) uploadRef.current.value = "";
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setUploading(false);
+      // Clear in both paths: a retained file would silently prevent
+      // re-selecting the same file after a failed attempt.
+      if (uploadRef.current) uploadRef.current.value = "";
     }
   }
 
@@ -1264,7 +1266,8 @@ function IconExport() {
 const DIFF_SECTION_CAP = 200;
 
 function ExportDiffView({ diff }: { diff: ExportDiff }) {
-  const [expanded, setExpanded] = useState(false);
+  // Per-section expansion: "Show all" in one section must not expand the rest.
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const date = (ts: number) => new Date(ts * 1000).toLocaleString();
   const sections: { title: string; entries: ExportName[] }[] = [
     { title: "Unfollowed you", entries: diff.unfollowers },
@@ -1292,7 +1295,10 @@ function ExportDiffView({ diff }: { diff: ExportDiff }) {
               {s.title} · {s.entries.length}
             </h4>
             <ul className="follow-list">
-              {(expanded ? s.entries : s.entries.slice(0, DIFF_SECTION_CAP)).map((n) => (
+              {(expanded[s.title]
+                ? s.entries
+                : s.entries.slice(0, DIFF_SECTION_CAP)
+              ).map((n) => (
                 <li key={n.username} className="author-row">
                   <a
                     className="author-name"
@@ -1310,8 +1316,12 @@ function ExportDiffView({ diff }: { diff: ExportDiff }) {
                 </li>
               ))}
             </ul>
-            {s.entries.length > DIFF_SECTION_CAP && (
-              <button type="button" className="btn ghost" onClick={() => setExpanded(true)}>
+            {s.entries.length > DIFF_SECTION_CAP && !expanded[s.title] && (
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => setExpanded({ ...expanded, [s.title]: true })}
+              >
                 Show all {s.entries.length}
               </button>
             )}

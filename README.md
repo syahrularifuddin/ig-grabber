@@ -188,7 +188,7 @@ Rollback: `docker images | grep ig-grabber` to find the previous SHA tag, then
 | `POST /api/unfollowers`           | Start watching (`{"username": "…"}`, token-gated) |
 | `DELETE /api/unfollowers/{username}` | Stop watching (token-gated)                 |
 | `GET /api/unfollowers/export`     | Export snapshots + named diff of the last two |
-| `POST /api/unfollowers/export`    | Upload an IG data-export zip/json (token-gated) |
+| `POST /api/unfollowers/export?filename=…` | Upload an IG data-export zip/json; `filename` is required (used only for error messages) (token-gated) |
 | `GET /download?url=…&filename=…`  | Streams a CDN URL as a file attachment         |
 | `GET /health`                     | Liveness check                                 |
 

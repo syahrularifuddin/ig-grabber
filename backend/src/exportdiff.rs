@@ -306,12 +306,18 @@ pub fn compare(prev: &ExportSnapshot, cur: &ExportSnapshot) -> ExportDiff {
 
     let (unfollowers, new_followers) = diff_map(&prev.followers, &cur.followers);
     let (i_unfollowed, i_newly_followed) = diff_map(&prev.following, &cur.following);
-    let not_following_back: Vec<String> = cur
-        .following
-        .keys()
-        .filter(|u| !cur.followers.contains_key(*u))
-        .cloned()
-        .collect();
+    // Only meaningful once a followers snapshot exists: with an empty
+    // followers side every followed account would read as "doesn't follow
+    // back", which is noise, not signal.
+    let not_following_back: Vec<String> = if cur.followers.is_empty() {
+        Vec::new()
+    } else {
+        cur.following
+            .keys()
+            .filter(|u| !cur.followers.contains_key(*u))
+            .cloned()
+            .collect()
+    };
 
     ExportDiff {
         previous_uploaded_at: prev.uploaded_at,
@@ -382,7 +388,11 @@ fn parse_zip(bytes: &[u8]) -> ApiResult<(FollowMap, FollowMap)> {
             .by_index(i)
             .map_err(|e| ApiError::BadRequest(format!("couldn't open this zip file: {e}")))?;
         let name = entry.name().rsplit('/').next().unwrap_or("").to_string();
-        if entry.is_dir() || !name.ends_with(".json") {
+        // Filter by name BEFORE reading: a real export also carries
+        // posts.json, comments.json, likes.json, … — decompressing those
+        // would burn the total budget and could exhaust it before the
+        // follower/following files (later in the archive) are reached.
+        if entry.is_dir() || !(is_follower_part(&name) || name == "following.json") {
             continue;
         }
         if total >= MAX_TOTAL_BYTES {
