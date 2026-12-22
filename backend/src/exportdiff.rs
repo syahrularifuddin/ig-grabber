@@ -98,13 +98,11 @@ struct ExportData {
 pub struct ExportStore {
     path: PathBuf,
     inner: Mutex<ExportData>,
-    /// Serializes state updates so a write's generation is taken atomically
-    /// with the state it describes.
-    write_lock: Mutex<u64>,
-    /// Highest generation that has landed on disk. A pending write with a
-    /// generation <= this one is skipped: a newer clone already won, so an
-    /// older one must never overwrite it. Arc-shared with the blocking task.
-    landed: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Serializes disk writes end-to-end: held by `add_async` across the
+    /// whole blocking write, so saves never race each other or share the
+    /// temp file. The state mutex is never held while this one is taken for
+    /// writing. Arc-shared because the write runs in a spawned task.
+    write_lock: std::sync::Arc<Mutex<()>>,
 }
 
 impl ExportStore {
@@ -118,8 +116,7 @@ impl ExportStore {
         Self {
             path: PathBuf::from(path),
             inner: Mutex::new(data),
-            write_lock: Mutex::new(0),
-            landed: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            write_lock: std::sync::Arc::new(Mutex::new(())),
         }
     }
 
@@ -131,27 +128,27 @@ impl ExportStore {
     ///
     /// The in-memory update is synchronous; serialization and the disk write
     /// are offloaded to the blocking pool, so a large store never stalls a
-    /// tokio worker thread. Writes are ordered through `write_lock`: each
-    /// write takes its generation under the locks and only lands if it is
-    /// still the latest, so an older clone can never overwrite a newer one.
+    /// tokio worker thread. Writes are fully serialized through `write_lock`,
+    /// which is held across the whole blocking write: every completed write
+    /// carries state at least as new as every earlier completed write, and
+    /// concurrent saves can never share or race the temp file.
     pub async fn add_async(
         &self,
         followers: Option<FollowMap>,
         following: Option<FollowMap>,
         now: i64,
     ) {
-        let (generation, payload) = {
-            let mut guard = self.write_lock.lock().expect("write lock poisoned");
+        let payload = {
             let mut data = self.inner.lock().expect("export lock poisoned");
             self.apply(followers, following, now, &mut data);
-            *guard += 1;
-            (*guard, data.clone())
+            data.clone()
         };
-        let landed = self.landed.clone();
+        let write_lock = self.write_lock.clone();
         let path = self.path.clone();
-        tokio::task::spawn_blocking(move || Self::write_gen(&path, payload, generation, &landed))
-            .await
-            .expect("blocking task panicked");
+        tokio::task::spawn_blocking(move || {
+            let _slot = write_lock.lock().expect("write lock poisoned");
+            Self::write(&path, &payload);
+        });
     }
 
     /// Synchronous variant used by tests (the async handler uses `add_async`).
@@ -253,8 +250,10 @@ impl ExportStore {
     }
 
     /// Serialize + write. Called from `add` (synchronously, tests) and from
-    /// `add_async` (on the blocking pool) — never while the state lock is
-    /// held, so the lock is never held across disk I/O.
+    /// `add_async` (on the blocking pool, under `write_lock`) — never while
+    /// the state lock is held, so the lock is never held across disk I/O.
+    /// The temp file is shared, which is safe only because `write_lock`
+    /// serializes all writers; the sync `add` path (tests) runs on one thread.
     fn save(&self, data: &ExportData) {
         let json = match serde_json::to_string_pretty(data) {
             Ok(json) => json,
@@ -271,21 +270,8 @@ impl ExportStore {
         }
     }
 
-    /// Static write used by `add_async`: serialize a store snapshot and land
-    /// it with temp-file + atomic rename. A generation that is no longer the
-    /// latest loses to the newer write that already landed — older state can
-    /// never overwrite newer state on disk.
-    fn write_gen(
-        path: &std::path::Path,
-        data: ExportData,
-        generation: u64,
-        landed: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-    ) {
-        use std::sync::atomic::Ordering;
-        if landed.load(Ordering::SeqCst) >= generation {
-            return;
-        }
-        let json = match serde_json::to_string_pretty(&data) {
+    fn write(path: &std::path::Path, data: &ExportData) {
+        let json = match serde_json::to_string_pretty(data) {
             Ok(json) => json,
             Err(e) => {
                 tracing::warn!("could not serialize export store: {e}");
@@ -297,7 +283,6 @@ impl ExportStore {
         {
             tracing::warn!("could not persist export snapshots: {e}");
         }
-        landed.fetch_max(generation, Ordering::SeqCst);
     }
 }
 
@@ -656,8 +641,7 @@ mod tests {
         let store = ExportStore {
             path: dir.join("exports.json"),
             inner: Mutex::new(ExportData::default()),
-            write_lock: Mutex::new(0),
-            landed: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            write_lock: std::sync::Arc::new(Mutex::new(())),
         };
         std::fs::remove_dir_all(&dir).ok();
         store

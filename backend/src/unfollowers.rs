@@ -54,6 +54,9 @@ struct StoreData {
 pub struct Store {
     path: PathBuf,
     inner: Mutex<StoreData>,
+    /// Serializes disk writes end-to-end so saves never race each other or
+    /// share the temp file. Arc-shared because a write runs in a spawned task.
+    write_lock: std::sync::Arc<Mutex<()>>,
 }
 
 impl Store {
@@ -67,6 +70,7 @@ impl Store {
         Self {
             path: PathBuf::from(path),
             inner: Mutex::new(data),
+            write_lock: std::sync::Arc::new(Mutex::new(())),
         }
     }
 
@@ -128,14 +132,17 @@ impl Store {
     /// other's fresh reading.
     ///
     /// Fire-and-forget persistence: serialize + write a clone on the blocking
-    /// pool so disk I/O never stalls a tokio worker. Ordering between two
-    /// saves of the same store is not guaranteed, but every completed write
-    /// carries the full store state captured under the lock, so the file can
-    /// only ever land on a slightly older-but-consistent snapshot.
+    /// pool so disk I/O never stalls a tokio worker. Saves are serialized
+    /// through a shared write lock held across the whole write — concurrent
+    /// saves can never race each other or share the temp file, and every
+    /// completed write carries the full store state captured under the state
+    /// lock (possibly a slightly older state than memory, never a mix).
     fn spawn_save(&self, data: &StoreData) {
         let path = self.path.clone();
+        let write_lock = self.write_lock.clone();
         let payload = data.clone();
         tokio::task::spawn_blocking(move || {
+            let _slot = write_lock.lock().expect("write lock poisoned");
             let json = match serde_json::to_string_pretty(&payload) {
                 Ok(json) => json,
                 Err(_) => return,
