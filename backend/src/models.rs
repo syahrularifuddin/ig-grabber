@@ -147,3 +147,14 @@ pub struct ResolvedShare {
     /// Canonical instagram.com post URL (`/p/<code>/` or `/reel/<code>/`).
     pub url: String,
 }
+
+#[derive(Debug, Serialize)]
+pub struct UnfollowersResponse {
+    pub watched: Vec<crate::unfollowers::WatchedUser>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportComparison {
+    pub snapshots: Vec<crate::exportdiff::SnapshotMeta>,
+    pub diff: Option<crate::exportdiff::ExportDiff>,
+}

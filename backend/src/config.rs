@@ -67,6 +67,10 @@ pub struct AppState {
     pub saveclip: std::sync::Arc<saveclip::Engine>,
     /// SaveInsta sibling engine; resolves albums SaveClip returns empty for.
     pub saveinsta: std::sync::Arc<saveclip::Engine>,
+    /// Unfollower watchlist — persisted usernames + count history.
+    pub unfollowers: std::sync::Arc<crate::unfollowers::Store>,
+    /// Export snapshots for the named (zip upload) comparison.
+    pub exports: std::sync::Arc<crate::exportdiff::ExportStore>,
     /// Timestamp of the last session-authenticated call (see `pace_authed`).
     last_authed: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
     pub port: u16,
@@ -92,6 +96,8 @@ impl AppState {
             fb_dtsg: Arc::new(tokio::sync::Mutex::new(None)),
             saveclip: Arc::new(saveclip::Engine::new()),
             saveinsta: Arc::new(saveclip::Engine::saveinsta()),
+            unfollowers: Arc::new(crate::unfollowers::Store::new()),
+            exports: Arc::new(crate::exportdiff::ExportStore::new()),
             last_authed: Arc::new(tokio::sync::Mutex::new(None)),
             port,
         }

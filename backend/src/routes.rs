@@ -1,4 +1,5 @@
 use axum::body::Body;
+use axum::extract::{FromRequest, Request};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
@@ -9,13 +10,30 @@ use serde_json::json;
 
 use crate::config::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::exportdiff;
 use crate::ig::saveclip;
 use crate::ig::util::{sanitize_username, valid_shortcode};
 use crate::ig::{friendship, highlight, post, profile, story};
 use crate::models::{
-    HighlightResponse, HighlightsResponse, NonFollowersResponse, PostResponse, ProfileResponse,
-    ResolvedShare, SessionStatus, StoryResponse,
+    ExportComparison, HighlightResponse, HighlightsResponse, NonFollowersResponse, PostResponse,
+    ProfileResponse, ResolvedShare, SessionStatus, StoryResponse, UnfollowersResponse,
 };
+use crate::unfollowers;
+
+/// Reject requests without a valid `LOOKUP_TOKEN` before any body is read.
+/// Mounted only on the export-upload route: an unauthenticated 32 MB POST
+/// must never get as far as buffering its body in memory.
+async fn require_lookup_token(
+    headers: HeaderMap,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, ApiError> {
+    check_lookup_token(
+        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
+        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
+    )?;
+    Ok(next.run(req).await)
+}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -27,6 +45,26 @@ pub fn router() -> Router<AppState> {
         .route("/api/highlights/{username}", get(get_highlights))
         .route("/api/highlights/id/{highlight_id}", get(get_highlight))
         .route("/api/non-followers/{username}", get(get_non_followers))
+        .route(
+            "/api/unfollowers",
+            get(get_unfollowers).post(add_unfollower),
+        )
+        .route(
+            "/api/unfollowers/{username}",
+            axum::routing::delete(remove_unfollower),
+        )
+        .route(
+            "/api/unfollowers/export",
+            get(get_export_comparison)
+                .post(upload_export)
+                // Uploads are buffered in memory; 32 MB covers any real
+                // Instagram followers/following export (a few MB) with headroom
+                // while bounding what one request can allocate.
+                .layer(axum::extract::DefaultBodyLimit::max(32_000_000))
+                // Auth runs before the body is extracted: an unauthenticated
+                // request never gets to buffer its upload.
+                .layer(axum::middleware::from_fn(require_lookup_token)),
+        )
         .route("/api/session", get(get_session).post(update_session))
         .route("/download", get(download))
 }
@@ -41,6 +79,9 @@ async fn index() -> impl IntoResponse {
             "GET /api/highlights/{username}",
             "GET /api/highlights/id/{highlight_id}",
             "GET /api/non-followers/{username}",
+            "GET/POST /api/unfollowers",
+            "DELETE /api/unfollowers/{username}",
+            "GET/POST /api/unfollowers/export",
             "GET /download?url=<cdn-url>&filename=<name>",
             "GET /health"
         ]
@@ -283,6 +324,141 @@ async fn get_non_followers(
     Ok(Json(
         friendship::fetch_non_followers(&state, &username, session).await?,
     ))
+}
+
+/// Reads are gated too: the watchlist history and the export comparison carry
+/// the account's follower/following names, which a public deploy must not
+/// hand out without the `LOOKUP_TOKEN`.
+async fn get_unfollowers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<UnfollowersResponse>> {
+    check_lookup_token(
+        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
+        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
+    )?;
+    Ok(Json(UnfollowersResponse {
+        watched: state.unfollowers.snapshot(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct UnfollowBody {
+    username: String,
+}
+
+/// Start watching a username's public follower count. Mutations go through the
+/// same lookup-token gate as the session-backed follower lookups — a public
+/// deploy must not let anyone turn the server into their watcher. The watch
+/// starts with `last_count: None`, so the first check only records the
+/// baseline; the first possible drop event comes on the following check.
+/// An immediate first check is queued through the paced gate, then the
+/// response is returned with the fresh snapshot (count may still be absent).
+async fn add_unfollower(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    req: Request,
+) -> ApiResult<Json<UnfollowersResponse>> {
+    check_lookup_token(
+        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
+        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
+    )?;
+    // Auth ran before the body was buffered — same invariant as the export
+    // upload route.
+    let Json(body): Json<UnfollowBody> = axum::Json::from_request(req, &state)
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("invalid request body: {e}")))?;
+    let username = sanitize_username(&body.username)
+        .ok_or_else(|| ApiError::BadRequest("invalid username".into()))?;
+    // Reserved: the path segment is taken by the export-upload route, so a
+    // watch on it could never be removed again.
+    if username.eq_ignore_ascii_case("export") {
+        return Err(ApiError::BadRequest(
+            "'export' is a reserved name and cannot be watched".into(),
+        ));
+    }
+    if state.unfollowers.add(&username, unfollowers::now_unix()) {
+        let watcher_state = state.clone();
+        let watcher_user = username.clone();
+        tokio::spawn(async move {
+            unfollowers::check_one_paced(watcher_state, watcher_user).await;
+        });
+        tracing::info!(username, "unfollower watch added");
+    }
+    Ok(Json(UnfollowersResponse {
+        watched: state.unfollowers.snapshot(),
+    }))
+}
+
+/// Stop watching a username. Its history goes with it.
+async fn remove_unfollower(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<UnfollowersResponse>> {
+    check_lookup_token(
+        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
+        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
+    )?;
+    let username = sanitize_username(&username)
+        .ok_or_else(|| ApiError::BadRequest("invalid username".into()))?;
+    if !state.unfollowers.remove(&username) {
+        return Err(ApiError::NotFound(format!(
+            "'{username}' is not being watched"
+        )));
+    }
+    tracing::info!(username, "unfollower watch removed");
+    Ok(Json(UnfollowersResponse {
+        watched: state.unfollowers.snapshot(),
+    }))
+}
+
+/// Compare the two most recent Instagram export uploads. `diff` is None until
+/// two snapshots exist.
+fn export_response(state: &AppState) -> ExportComparison {
+    // One lock acquisition covers both: a concurrent upload cannot make the
+    // metadata list and the diff describe different snapshot sets.
+    let (snapshots, diff) = state.exports.view();
+    ExportComparison { snapshots, diff }
+}
+
+async fn get_export_comparison(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<ExportComparison>> {
+    check_lookup_token(
+        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
+        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
+    )?;
+    Ok(Json(export_response(&state)))
+}
+
+/// Upload one Instagram "Download your information" export (the zip, or a
+/// single followers/following JSON out of it). Stored as a named snapshot;
+/// the comparison against the previous upload names every unfollower.
+async fn upload_export(
+    State(state): State<AppState>,
+    Query(q): Query<ExportQuery>,
+    bytes: axum::body::Bytes,
+) -> ApiResult<Json<ExportComparison>> {
+    // Auth already ran in `require_lookup_token`, before body extraction.
+    let (followers, following) = exportdiff::parse_upload(&bytes)?;
+    tracing::info!(
+        filename = %q.filename,
+        followers = followers.as_ref().map_or(0, |m| m.len()),
+        following = following.as_ref().map_or(0, |m| m.len()),
+        "export snapshot uploaded"
+    );
+    state
+        .exports
+        .add_async(followers, following, unfollowers::now_unix())
+        .await;
+    Ok(Json(export_response(&state)))
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    filename: String,
 }
 
 /// Follower lookups spend minutes of paced requests on the shared session

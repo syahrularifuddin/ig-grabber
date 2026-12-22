@@ -1,16 +1,24 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  addUnfollower,
   apiGet,
   downloadUrl,
   fmtCount,
+  getExportComparison,
+  listUnfollowers,
   parseUrl,
   proxyImg,
+  removeUnfollower,
   sanitizeName,
   updateSession,
+  uploadExport,
   SHORTCODE_RE,
   USERNAME_RE,
+  type ExportComparison,
+  type ExportDiff,
+  type ExportName,
   type HighlightResponse,
   type HighlightSummary,
   type HighlightsResponse,
@@ -21,9 +29,17 @@ import {
   type SessionStatus,
   type StoryItem,
   type StoryResponse,
+  type UnfollowersResponse,
 } from "@/lib/api";
 
-type Tab = "reels" | "photos" | "profile" | "story" | "highlights" | "nonfollowers";
+type Tab =
+  | "reels"
+  | "photos"
+  | "profile"
+  | "story"
+  | "highlights"
+  | "nonfollowers"
+  | "unfollowers";
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "reels", label: "Reels", icon: <IconClapperboard /> },
@@ -32,6 +48,7 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "story", label: "Story", icon: <IconClock /> },
   { id: "highlights", label: "Highlights", icon: <IconBookmark /> },
   { id: "nonfollowers", label: "Not Following Back", icon: <IconUserX /> },
+  { id: "unfollowers", label: "Unfollowers", icon: <IconTrendingDown /> },
 ];
 
 const PLACEHOLDERS: Record<Tab, string> = {
@@ -41,6 +58,7 @@ const PLACEHOLDERS: Record<Tab, string> = {
   story: "Enter a username to fetch their active stories",
   highlights: "Enter a username or paste a highlight URL (instagram.com/stories/highlights/…)",
   nonfollowers: "Enter a username to see who they follow that doesn't follow back",
+  unfollowers: "Enter a username to watch their public follower count",
 };
 
 const LOOKUP_TOKEN_KEY = "ig-lookup-token";
@@ -67,12 +85,19 @@ export default function Home() {
   const [highlights, setHighlights] = useState<HighlightsResponse | null>(null);
   const [highlight, setHighlight] = useState<HighlightResponse | null>(null);
   const [nonFollowers, setNonFollowers] = useState<NonFollowersResponse | null>(null);
+  const [watched, setWatched] = useState<UnfollowersResponse | null>(null);
+  const [exports, setExports] = useState<ExportComparison | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const uploadRef = useRef<HTMLInputElement>(null);
   const [lookupToken, setLookupToken] = useState("");
   const [session, setSession] = useState<SessionStatus | null>(null);
   const [sessionPanel, setSessionPanel] = useState(false);
   const [sidInput, setSidInput] = useState("");
   const [sidSaving, setSidSaving] = useState(false);
   const [sidMsg, setSidMsg] = useState<string | null>(null);
+  // Mirror of lookupToken for effects that must not re-run on every keystroke.
+  const lookupTokenRef = useRef(lookupToken);
+  lookupTokenRef.current = lookupToken;
 
   // Remembered per browser; storage can be unavailable (private mode).
   useEffect(() => {
@@ -97,6 +122,55 @@ export default function Home() {
       .then(setSession)
       .catch(() => setSession(null));
   }, []);
+
+  // Watchlist lives in the backend — load it when the tab is opened, and
+  // reload (debounced) once the token settles: typing must not fire a request
+  // per keystroke, but a token entered after the tab was opened must refresh
+  // the view.
+  useEffect(() => {
+    if (tab !== "unfollowers") return;
+    const timer = setTimeout(() => {
+      // Errors are surfaced, not swallowed: a wrong token or a disabled
+      // LOOKUP_TOKEN must not look like an empty watchlist.
+      listUnfollowers(lookupTokenRef.current.trim())
+        .then(setWatched)
+        .catch((e) => {
+          setWatched({ watched: [] });
+          setError(e instanceof Error ? e.message : String(e));
+        });
+      getExportComparison(lookupTokenRef.current.trim())
+        .then(setExports)
+        .catch((e) => {
+          setExports(null);
+          setError(e instanceof Error ? e.message : String(e));
+        });
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [tab, lookupToken]);
+
+  async function uploadExportFile(file: File) {
+    setError(null);
+    setUploading(true);
+    try {
+      setExports(await uploadExport(file, lookupToken.trim()));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setUploading(false);
+      // Clear in both paths: a retained file would silently prevent
+      // re-selecting the same file after a failed attempt.
+      if (uploadRef.current) uploadRef.current.value = "";
+    }
+  }
+
+  async function stopWatching(username: string) {
+    setError(null);
+    try {
+      setWatched(await removeUnfollower(username, lookupToken.trim()));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
 
   async function saveSession(e: React.FormEvent) {
     e.preventDefault();
@@ -125,8 +199,8 @@ export default function Home() {
     const target: Tab =
       parsed?.type === "highlight"
         ? "highlights"
-        : parsed?.type === "profile" && tab === "nonfollowers"
-          ? "nonfollowers"
+        : parsed?.type === "profile" && (tab === "nonfollowers" || tab === "unfollowers")
+          ? tab
           : (parsed?.type ?? tab);
 
     setError(null);
@@ -168,6 +242,11 @@ export default function Home() {
             { "x-lookup-token": lookupToken.trim() },
           ),
         );
+      } else if (target === "unfollowers") {
+        const username =
+          parsed?.type === "profile" ? parsed.username : bareUsername(raw);
+        if (!username) throw new Error("Enter a username to watch.");
+        setWatched(await addUnfollower(username, lookupToken.trim()));
       } else if (target === "highlights") {
         if (parsed?.type === "highlight") {
           setHighlights(null);
@@ -345,7 +424,7 @@ export default function Home() {
           </button>
         </form>
 
-        {tab === "nonfollowers" && (
+        {(tab === "nonfollowers" || tab === "unfollowers") && (
           <label className="token-row">
             Lookup token
             <input
@@ -651,6 +730,129 @@ export default function Home() {
         </section>
       )}
 
+      {tab === "unfollowers" && watched && (
+        <section className="result">
+          <div className="notice">
+            <strong>Anonymous tracking — no Instagram session involved.</strong>{" "}
+            Instagram only exposes the public follower <em>count</em> without a login,
+            so the backend checks each watched username every 6 hours and records every
+            drop. Names of unfollowers are not knowable this way — Instagram serves no
+            follower lists without a session. This tab never touches your account.
+          </div>
+          {watched.watched.length === 0 ? (
+            <div className="empty">
+              Not tracking anyone yet — enter a username above and hit Fetch.
+            </div>
+          ) : (
+            <ul className="watch-list">
+              {watched.watched.map((u) => (
+                <li key={u.username} className="watch-card">
+                  <div className="author-row">
+                    <a
+                      className="author-name"
+                      href={`https://www.instagram.com/${u.username}/`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      @{u.username}
+                    </a>
+                    <span className="kind-chip">
+                      {u.last_count != null ? `${u.last_count.toLocaleString()} followers` : "—"}
+                    </span>
+                    <span className="watch-checked">
+                      checked {u.last_checked ? timeAgo(u.last_checked) : "never"}
+                    </span>
+                    <div className="media-actions">
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        onClick={() => void stopWatching(u.username)}
+                      >
+                        <IconX />
+                        Stop
+                      </button>
+                    </div>
+                  </div>
+                  {u.last_error && <p className="watch-error">{u.last_error}</p>}
+                  {u.events.length > 0 && (
+                    <ul className="watch-events">
+                      {[...u.events]
+                        .reverse()
+                        .slice(0, 20)
+                        .map((ev, i) => (
+                          <li key={`${ev.detected_at}-${i}`} className="watch-drop">
+                            <span className="watch-date">
+                              {new Date(ev.detected_at * 1000).toLocaleString()}
+                            </span>
+                            <strong>
+                              {ev.from - ev.to} unfollower{ev.from - ev.to > 1 ? "s" : ""}
+                            </strong>
+                            detected ·{" "}
+                            {ev.from.toLocaleString()} → {ev.to.toLocaleString()} followers
+                          </li>
+                        ))}
+                    </ul>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {tab === "unfollowers" && exports && (
+        <section className="result">
+          <h3 className="result-title">Named comparison — Instagram&apos;s own export</h3>
+          <div className="notice">
+            <strong>No session involved — the names come from Instagram&apos;s own
+            data.</strong> Request it at instagram.com → <em>Your activity</em> →{" "}
+            <em>Download your information</em> (format <strong>JSON</strong>, include{" "}
+            <em>Followers and following</em>) and upload the zip here. Every upload is
+            stored as a snapshot; comparing the last two names everyone who unfollowed
+            between them.
+          </div>
+          <div className="media-actions export-upload">
+            <label className="btn ghost export-file">
+              <IconExport />
+              {uploading ? (
+                <span className="spinner" aria-label="uploading" />
+              ) : exports.snapshots.length === 0 ? (
+                "Choose export file…"
+              ) : (
+                "Upload another export…"
+              )}
+              <input
+                ref={uploadRef}
+                type="file"
+                accept=".zip,.json"
+                className="export-input"
+                disabled={uploading}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void uploadExportFile(f);
+                }}
+              />
+            </label>
+            {exports.snapshots.length === 0 ? (
+              <span className="watch-checked">
+                No exports uploaded yet.
+              </span>
+            ) : exports.snapshots.length < 2 ? (
+              <span className="watch-checked">
+                First snapshot saved ({new Date(exports.snapshots[0].uploaded_at * 1000).toLocaleString()})
+                — upload another one later to compare.
+              </span>
+            ) : (
+              <span className="watch-checked">
+                {exports.snapshots.length} snapshot
+                {exports.snapshots.length > 1 ? "s" : ""} stored — comparing the last two.
+              </span>
+            )}
+          </div>
+          {exports.diff && <ExportDiffView diff={exports.diff} />}
+        </section>
+      )}
+
       <footer className="footer">
         Downloads publicly available media — for personal use. Respect creators&apos; copyright
         and Instagram&apos;s terms of service.
@@ -667,6 +869,16 @@ function bareShortcode(s: string): string | null {
 function bareUsername(s: string): string | null {
   const u = s.replace(/^@/, "");
   return USERNAME_RE.test(u) ? u : null;
+}
+
+function timeAgo(unix: number): string {
+  const s = Math.floor(Date.now() / 1000) - unix;
+  if (s < 60) return "just now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
 }
 
 function hoursLeft(ts: number): string {
@@ -1028,6 +1240,95 @@ function IconUserX() {
       <line x1="17" x2="22" y1="8" y2="13" />
       <line x1="22" x2="17" y1="8" y2="13" />
     </Svg>
+  );
+}
+
+function IconTrendingDown() {
+  return (
+    <Svg>
+      <polyline points="22 17 13.5 8.5 8.5 13.5 2 7" />
+      <polyline points="16 17 22 17 22 11" />
+    </Svg>
+  );
+}
+
+function IconExport() {
+  return (
+    <Svg>
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="17 8 12 3 7 8" />
+      <line x1="12" x2="12" y1="3" y2="15" />
+    </Svg>
+  );
+}
+
+/** Name-list comparison of the two most recent export snapshots. */
+const DIFF_SECTION_CAP = 200;
+
+function ExportDiffView({ diff }: { diff: ExportDiff }) {
+  // Per-section expansion: "Show all" in one section must not expand the rest.
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const date = (ts: number) => new Date(ts * 1000).toLocaleString();
+  const sections: { title: string; entries: ExportName[] }[] = [
+    { title: "Unfollowed you", entries: diff.unfollowers },
+    { title: "Newly followed you", entries: diff.new_followers },
+    { title: "You unfollowed", entries: diff.i_unfollowed },
+    { title: "You newly followed", entries: diff.i_newly_followed },
+    {
+      title: "Don't follow you back",
+      entries: diff.not_following_back.map((username) => ({ username })),
+    },
+  ];
+  const changed = sections.filter((s) => s.entries.length > 0);
+
+  return (
+    <div className="export-diff">
+      <h3 className="result-title">
+        Between {date(diff.previous_uploaded_at)} and {date(diff.current_uploaded_at)}
+      </h3>
+      {changed.length === 0 ? (
+        <div className="empty">No differences between these two exports.</div>
+      ) : (
+        changed.map((s) => (
+          <div key={s.title} className="export-section">
+            <h4 className="export-title">
+              {s.title} · {s.entries.length}
+            </h4>
+            <ul className="follow-list">
+              {(expanded[s.title]
+                ? s.entries
+                : s.entries.slice(0, DIFF_SECTION_CAP)
+              ).map((n) => (
+                <li key={n.username} className="author-row">
+                  <a
+                    className="author-name"
+                    href={`https://www.instagram.com/${n.username}/`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    @{n.username}
+                  </a>
+                  {n.since && (
+                    <span className="watch-checked">
+                      since {new Date(n.since * 1000).toLocaleDateString()}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {s.entries.length > DIFF_SECTION_CAP && !expanded[s.title] && (
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => setExpanded({ ...expanded, [s.title]: true })}
+              >
+                Show all {s.entries.length}
+              </button>
+            )}
+          </div>
+        ))
+      )}
+    </div>
   );
 }
 

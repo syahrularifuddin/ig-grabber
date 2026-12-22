@@ -15,8 +15,15 @@
 services:
   ig-api:
     image: ghcr.io/syahrularifuddin/ig-grabber/backend:latest
+    # Unfollower watch history + export-comparison snapshots are written under
+    # /app/unfollowers (created on the VPS as ./unfollowers, owned by uid 65534)
+    # so history survives redeploys.
+    environment:
+      UNFOLLOWERS_FILE: /app/unfollowers/store.json
+      EXPORTS_FILE: /app/unfollowers/exports.json
     volumes:
       - ./.env:/app/.env
+      - ./unfollowers:/app/unfollowers
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
       interval: 30s
