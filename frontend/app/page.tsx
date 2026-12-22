@@ -123,13 +123,13 @@ export default function Home() {
   // Watchlist lives in the backend — load it when the tab is opened.
   useEffect(() => {
     if (tab !== "unfollowers") return;
-    listUnfollowers()
+    listUnfollowers(lookupToken.trim())
       .then(setWatched)
       .catch(() => setWatched({ watched: [] }));
-    getExportComparison()
+    getExportComparison(lookupToken.trim())
       .then(setExports)
       .catch(() => setExports(null));
-  }, [tab]);
+  }, [tab, lookupToken]);
 
   async function uploadExportFile(file: File) {
     setError(null);
@@ -760,8 +760,8 @@ export default function Home() {
                       {[...u.events]
                         .reverse()
                         .slice(0, 20)
-                        .map((ev) => (
-                          <li key={ev.detected_at} className="watch-drop">
+                        .map((ev, i) => (
+                          <li key={`${ev.detected_at}-${i}`} className="watch-drop">
                             <span className="watch-date">
                               {new Date(ev.detected_at * 1000).toLocaleString()}
                             </span>

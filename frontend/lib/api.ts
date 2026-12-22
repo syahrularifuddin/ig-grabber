@@ -177,8 +177,10 @@ export async function uploadExport(
   return data as ExportComparison;
 }
 
-export function getExportComparison(): Promise<ExportComparison> {
-  return apiGet<ExportComparison>("/api/unfollowers/export");
+export function getExportComparison(lookupToken: string): Promise<ExportComparison> {
+  return apiGet<ExportComparison>("/api/unfollowers/export", {
+    "x-lookup-token": lookupToken,
+  });
 }
 
 /** Validate + hot-swap the backend session cookie (no restart needed). */
@@ -301,8 +303,10 @@ export async function apiSend<T>(
   return data as T;
 }
 
-export function listUnfollowers(): Promise<UnfollowersResponse> {
-  return apiGet<UnfollowersResponse>("/api/unfollowers");
+export function listUnfollowers(lookupToken: string): Promise<UnfollowersResponse> {
+  return apiGet<UnfollowersResponse>("/api/unfollowers", {
+    "x-lookup-token": lookupToken,
+  });
 }
 
 export function addUnfollower(

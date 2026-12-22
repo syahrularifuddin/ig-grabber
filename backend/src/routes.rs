@@ -304,7 +304,17 @@ async fn get_non_followers(
     ))
 }
 
-async fn get_unfollowers(State(state): State<AppState>) -> ApiResult<Json<UnfollowersResponse>> {
+/// Reads are gated too: the watchlist history and the export comparison carry
+/// the account's follower/following names, which a public deploy must not
+/// hand out without the `LOOKUP_TOKEN`.
+async fn get_unfollowers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<UnfollowersResponse>> {
+    check_lookup_token(
+        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
+        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
+    )?;
     Ok(Json(UnfollowersResponse {
         watched: state.unfollowers.snapshot(),
     }))
@@ -382,7 +392,14 @@ fn export_response(state: &AppState) -> ExportComparison {
     ExportComparison { snapshots, diff }
 }
 
-async fn get_export_comparison(State(state): State<AppState>) -> ApiResult<Json<ExportComparison>> {
+async fn get_export_comparison(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<ExportComparison>> {
+    check_lookup_token(
+        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
+        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
+    )?;
     Ok(Json(export_response(&state)))
 }
 

@@ -14,6 +14,11 @@ use crate::error::{ApiError, ApiResult};
 /// Keep every comparison usable; exports older than the 20 most recent are dropped.
 const MAX_SNAPSHOTS: usize = 20;
 
+/// Cap on decompressed bytes per archive entry. Instagram's follower/following
+/// JSON files are a few MB at most; anything larger is a hostile upload, and
+/// without a cap a tiny zip could expand to gigabytes (OOM DoS).
+const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
 /// username -> when they started following (export's own timestamp, 0 = unknown).
 type FollowMap = BTreeMap<String, i64>;
 
@@ -203,15 +208,23 @@ fn parse_zip(bytes: &[u8]) -> ApiResult<(FollowMap, FollowMap)> {
     let mut followers: FollowMap = BTreeMap::new();
     let mut following: FollowMap = BTreeMap::new();
     for i in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(i)
             .map_err(|e| ApiError::BadRequest(format!("couldn't open this zip file: {e}")))?;
         let name = entry.name().rsplit('/').next().unwrap_or("").to_string();
         if entry.is_dir() || !name.ends_with(".json") {
             continue;
         }
+        // Read with a hard cap so a zip bomb can't expand unbounded.
         let mut text = String::new();
-        if entry.read_to_string(&mut text).is_err() {
+        if entry
+            .take(MAX_ENTRY_BYTES + 1)
+            .read_to_string(&mut text)
+            .is_err()
+        {
+            continue;
+        }
+        if text.len() as u64 > MAX_ENTRY_BYTES {
             continue;
         }
         let Some(entries) = parse_entries(&text) else {
