@@ -138,6 +138,9 @@ impl Store {
             }
         };
         let tmp = self.path.with_extension("json.tmp");
+        if let Err(e) =
+            std::fs::write(&tmp, json + "\n").and_then(|()| std::fs::rename(&tmp, &self.path))
+        {
             tracing::warn!("could not persist unfollowers file: {e}");
         }
     }
