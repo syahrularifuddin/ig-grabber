@@ -345,9 +345,12 @@ fn parse_zip(bytes: &[u8]) -> ApiResult<(FollowMap, FollowMap)> {
         // its full decompression budget.
         let mut raw = Vec::new();
         let budget = (MAX_TOTAL_BYTES - total).min(MAX_ENTRY_BYTES);
-        let read = entry.take(budget + 1).read_to_end(&mut raw).unwrap_or(0);
-        total += (read as u64).min(budget + 1);
-        if read as u64 > budget {
+        // Count what landed in `raw` even when the stream errors partway —
+        // a corrupt entry must not get its decompression work for free.
+        let _ = entry.take(budget + 1).read_to_end(&mut raw);
+        let read = raw.len() as u64;
+        total += read.min(budget + 1);
+        if read > budget {
             continue;
         }
         let Ok(text) = String::from_utf8(raw) else {

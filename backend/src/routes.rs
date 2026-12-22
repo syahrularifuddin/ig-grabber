@@ -1,4 +1,5 @@
 use axum::body::Body;
+use axum::extract::{FromRequest, Request};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
@@ -353,12 +354,17 @@ struct UnfollowBody {
 async fn add_unfollower(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<UnfollowBody>,
+    req: Request,
 ) -> ApiResult<Json<UnfollowersResponse>> {
     check_lookup_token(
         std::env::var("LOOKUP_TOKEN").ok().as_deref(),
         headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
     )?;
+    // Auth ran before the body was buffered — same invariant as the export
+    // upload route.
+    let Json(body): Json<UnfollowBody> = axum::Json::from_request(req, &state)
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("invalid request body: {e}")))?;
     let username = sanitize_username(&body.username)
         .ok_or_else(|| ApiError::BadRequest("invalid username".into()))?;
     // Reserved: the path segment is taken by the export-upload route, so a
