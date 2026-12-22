@@ -169,15 +169,18 @@ impl ExportStore {
                 }
             }
         }
-        // Drop oldest snapshots until both bounds hold. The diff only ever
-        // compares the newest pair, so losing old snapshots costs nothing.
-        while data.snapshots.len() > MAX_SNAPSHOTS
-            || data
-                .snapshots
-                .iter()
-                .map(|s| s.followers.len() + s.following.len())
-                .sum::<usize>()
-                > MAX_STORED_ENTRIES
+        // Drop oldest snapshots until both bounds hold — but never drop the
+        // newest one. The diff only ever compares the newest pair, so losing
+        // old snapshots costs nothing; wiping the last snapshot would lose
+        // the upload itself.
+        while data.snapshots.len() > 1
+            && (data.snapshots.len() > MAX_SNAPSHOTS
+                || data
+                    .snapshots
+                    .iter()
+                    .map(|s| s.followers.len() + s.following.len())
+                    .sum::<usize>()
+                    > MAX_STORED_ENTRIES)
         {
             data.snapshots.remove(0);
         }
