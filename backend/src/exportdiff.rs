@@ -107,31 +107,61 @@ impl ExportStore {
         }
     }
 
-    /// Add a snapshot; `None` sides are filled from the newest existing
-    /// snapshot (single-sided raw-JSON upload), and an upload that adds
-    /// nothing new creates no snapshot at all.
+    /// Add a snapshot. Full uploads (both sides) always start a new snapshot.
+    /// A single-sided upload (raw JSON, or a zip missing one side) completes
+    /// the newest snapshot when that side is still empty, and otherwise
+    /// starts a new snapshot with the missing side carried over — so partial
+    /// uploads never fabricate a diff against an empty half.
     pub fn add(&self, followers: Option<FollowMap>, following: Option<FollowMap>, now: i64) {
         let mut data = self.inner.lock().expect("export lock poisoned");
-        let (followers, following) = match (followers, following) {
-            (Some(f), Some(g)) => (f, g),
+        match (followers, following) {
+            (Some(f), Some(g)) => data.snapshots.push(ExportSnapshot {
+                uploaded_at: now,
+                followers: f,
+                following: g,
+            }),
             (side_f, side_g) => {
-                // First upload ever, single side: store what we have — the
-                // missing side stays empty until its file arrives, and the
-                // diff only becomes meaningful once a full pair exists.
-                let latest = data.snapshots.last();
-                (
-                    side_f
-                        .unwrap_or_else(|| latest.map_or(BTreeMap::new(), |s| s.followers.clone())),
-                    side_g
-                        .unwrap_or_else(|| latest.map_or(BTreeMap::new(), |s| s.following.clone())),
-                )
+                // The upload provides exactly one side; when the newest
+                // snapshot is still empty on that provided side, fill it in
+                // place — it stays the same upload moment.
+                let completes_latest = match data.snapshots.last() {
+                    Some(latest) => {
+                        (side_g.is_some() && latest.following.is_empty())
+                            || (side_f.is_some() && latest.followers.is_empty())
+                    }
+                    None => false,
+                };
+                if completes_latest {
+                    let latest = data.snapshots.last_mut().expect("checked above");
+                    if let Some(f) = side_f {
+                        latest.followers = f;
+                    }
+                    if let Some(g) = side_g {
+                        latest.following = g;
+                    }
+                    latest.uploaded_at = now;
+                } else {
+                    // Newest already has both sides (or this is the first
+                    // snapshot): carry the missing side over so the snapshot
+                    // stays comparable.
+                    let carried_f = side_f.unwrap_or_else(|| {
+                        data.snapshots
+                            .last()
+                            .map_or(BTreeMap::new(), |s| s.followers.clone())
+                    });
+                    let carried_g = side_g.unwrap_or_else(|| {
+                        data.snapshots
+                            .last()
+                            .map_or(BTreeMap::new(), |s| s.following.clone())
+                    });
+                    data.snapshots.push(ExportSnapshot {
+                        uploaded_at: now,
+                        followers: carried_f,
+                        following: carried_g,
+                    });
+                }
             }
-        };
-        data.snapshots.push(ExportSnapshot {
-            uploaded_at: now,
-            followers,
-            following,
-        });
+        }
         if data.snapshots.len() > MAX_SNAPSHOTS {
             let keep = data.snapshots.len() - MAX_SNAPSHOTS;
             data.snapshots.drain(..keep);
@@ -139,7 +169,7 @@ impl ExportStore {
         self.save(&data);
     }
 
-    /// Newest-to-oldest upload metadata plus the diff of the last two. The
+    /// Oldest-to-newest upload metadata plus the diff of the last two. The
     /// name maps stay server-side: the API exposes metadata only.
     pub fn comparison(&self) -> Vec<SnapshotMeta> {
         self.inner
@@ -239,7 +269,9 @@ pub fn parse_upload(
 ) -> ApiResult<(Option<FollowMap>, Option<FollowMap>)> {
     if bytes.starts_with(b"PK") {
         let (f, g) = parse_zip(bytes)?;
-        return Ok((Some(f), Some(g)));
+        // A side the archive didn't carry is `None`, not an empty map — an
+        // empty side stored as-is would later read as "everyone unfollowed".
+        return Ok(((!f.is_empty()).then_some(f), (!g.is_empty()).then_some(g)));
     }
 
     let text = std::str::from_utf8(bytes)
@@ -495,29 +527,86 @@ mod tests {
     #[test]
     fn single_sided_uploads_merge_into_latest_snapshot() {
         let store = temp_store();
-        // Seed one full snapshot, as a zip upload would.
+        // First half of an upload pair, from an empty store: only followers,
+        // stored with an empty following side.
         store.add(
-            Some([("alice".to_string(), 1)].into_iter().collect()),
-            Some([("bob".to_string(), 2)].into_iter().collect()),
+            Some(
+                [("alice".to_string(), 1), ("dave".to_string(), 1)]
+                    .into_iter()
+                    .collect(),
+            ),
+            None,
             10,
         );
-        // A later single-sided raw-JSON upload must merge, not fork a snapshot
-        // whose missing side would read as "everyone unfollowed".
+        // The second half arrives: it completes the same snapshot in place —
+        // it must not fork a snapshot whose empty side would read as
+        // "everyone unfollowed" against the next real upload.
         store.add(
             None,
-            Some([("carl".to_string(), 3)].into_iter().collect()),
+            Some(
+                [("bob".to_string(), 2), ("erin".to_string(), 2)]
+                    .into_iter()
+                    .collect(),
+            ),
             20,
         );
         let snaps = store.comparison();
         assert_eq!(
             snaps.len(),
-            2,
-            "merged into the latest snapshot, not forked with an empty side"
+            1,
+            "second half completes the first snapshot in place"
         );
-        assert_eq!(snaps[0].followers, 1, "seed snapshot keeps both sides");
-        assert_eq!(snaps[0].following, 1);
-        assert_eq!(snaps[1].following, 1, "uploaded side replaces the old one");
-        assert_eq!(snaps[1].followers, 1, "missing side copied from the seed");
+        assert_eq!(snaps[0].followers, 2);
+        assert_eq!(snaps[0].following, 2);
+    }
+
+    #[test]
+    fn single_sided_upload_on_full_history_carries_missing_side() {
+        let store = temp_store();
+        // Two full snapshots, as two zip uploads would create.
+        store.add(
+            Some([("alice".to_string(), 1)].into_iter().collect()),
+            Some([("bob".to_string(), 1)].into_iter().collect()),
+            10,
+        );
+        store.add(
+            Some(
+                [("alice".to_string(), 1), ("carl".to_string(), 1)]
+                    .into_iter()
+                    .collect(),
+            ),
+            Some([("bob".to_string(), 1)].into_iter().collect()),
+            20,
+        );
+        // A third, single-sided upload starts a new snapshot that carries the
+        // missing side over — it must not diff against an empty half.
+        store.add(
+            Some([("zoe".to_string(), 3)].into_iter().collect()),
+            None,
+            30,
+        );
+        let snaps = store.comparison();
+        assert_eq!(snaps.len(), 3);
+        assert_eq!(snaps[2].followers, 1);
+        assert_eq!(snaps[2].following, 1, "carried from the previous snapshot");
+    }
+
+    #[test]
+    fn zip_missing_one_side_does_not_store_empty_half() {
+        let store = temp_store();
+        // A full snapshot first, then a zip that only carries followers.
+        store.add(
+            Some([("alice".to_string(), 1)].into_iter().collect()),
+            Some([("bob".to_string(), 1)].into_iter().collect()),
+            10,
+        );
+        store.add(
+            Some([("carl".to_string(), 2)].into_iter().collect()),
+            None,
+            20,
+        );
+        let snaps = store.comparison();
+        assert_eq!(snaps[1].following, 1, "carried, not emptied");
     }
 
     #[test]
