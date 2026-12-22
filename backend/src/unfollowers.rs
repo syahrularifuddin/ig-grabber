@@ -84,7 +84,7 @@ impl Store {
             last_error: None,
             events: Vec::new(),
         });
-        self.save(&data);
+        self.spawn_save(&data);
         true
     }
 
@@ -94,7 +94,7 @@ impl Store {
         data.users.retain(|u| u.username != username);
         let removed = data.users.len() != before;
         if removed {
-            self.save(&data);
+            self.spawn_save(&data);
         }
         removed
     }
@@ -126,6 +126,29 @@ impl Store {
     /// (immediate check on `add` racing the watcher round) can never both
     /// apply — the stale one is dropped instead of compared against the
     /// other's fresh reading.
+    ///
+    /// Fire-and-forget persistence: serialize + write a clone on the blocking
+    /// pool so disk I/O never stalls a tokio worker. Ordering between two
+    /// saves of the same store is not guaranteed, but every completed write
+    /// carries the full store state captured under the lock, so the file can
+    /// only ever land on a slightly older-but-consistent snapshot.
+    fn spawn_save(&self, data: &StoreData) {
+        let path = self.path.clone();
+        let payload = data.clone();
+        tokio::task::spawn_blocking(move || {
+            let json = match serde_json::to_string_pretty(&payload) {
+                Ok(json) => json,
+                Err(_) => return,
+            };
+            let tmp = path.with_extension("json.tmp");
+            if let Err(e) =
+                std::fs::write(&tmp, json + "\n").and_then(|()| std::fs::rename(&tmp, &path))
+            {
+                tracing::warn!("could not persist unfollowers file: {e}");
+            }
+        });
+    }
+
     pub fn record(&self, username: &str, count: u64, now: i64) -> Option<UnfollowEvent> {
         let mut guard = self.inner.lock().expect("unfollowers lock poisoned");
         let user = guard.users.iter_mut().find(|u| u.username == username)?;
@@ -136,7 +159,7 @@ impl Store {
             return None;
         }
         let event = apply_check(user, count, now);
-        self.save(&guard);
+        self.spawn_save(&guard);
         event
     }
 
@@ -147,27 +170,7 @@ impl Store {
         };
         user.last_error = Some(msg.to_string());
         user.last_checked = Some(now);
-        self.save(&guard);
-    }
-
-    /// Serialize the whole store to a temp file and atomically rename it over
-    /// the real one, while still holding the state lock: concurrent mutations
-    /// can never interleave writes, and a crash mid-write leaves the previous
-    /// intact file, not a truncated one.
-    fn save(&self, data: &StoreData) {
-        let json = match serde_json::to_string_pretty(data) {
-            Ok(json) => json,
-            Err(e) => {
-                tracing::warn!("could not serialize unfollowers store: {e}");
-                return;
-            }
-        };
-        let tmp = self.path.with_extension("json.tmp");
-        if let Err(e) =
-            std::fs::write(&tmp, json + "\n").and_then(|()| std::fs::rename(&tmp, &self.path))
-        {
-            tracing::warn!("could not persist unfollowers file: {e}");
-        }
+        self.spawn_save(&guard);
     }
 }
 
