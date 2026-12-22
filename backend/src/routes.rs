@@ -19,6 +19,21 @@ use crate::models::{
 };
 use crate::unfollowers;
 
+/// Reject requests without a valid `LOOKUP_TOKEN` before any body is read.
+/// Mounted only on the export-upload route: an unauthenticated 32 MB POST
+/// must never get as far as buffering its body in memory.
+async fn require_lookup_token(
+    headers: HeaderMap,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, ApiError> {
+    check_lookup_token(
+        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
+        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
+    )?;
+    Ok(next.run(req).await)
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(index))
@@ -44,7 +59,10 @@ pub fn router() -> Router<AppState> {
                 // Uploads are buffered in memory; 32 MB covers any real
                 // Instagram followers/following export (a few MB) with headroom
                 // while bounding what one request can allocate.
-                .layer(axum::extract::DefaultBodyLimit::max(32_000_000)),
+                .layer(axum::extract::DefaultBodyLimit::max(32_000_000))
+                // Auth runs before the body is extracted: an unauthenticated
+                // request never gets to buffer its upload.
+                .layer(axum::middleware::from_fn(require_lookup_token)),
         )
         .route("/api/session", get(get_session).post(update_session))
         .route("/download", get(download))
@@ -347,7 +365,7 @@ async fn add_unfollower(
         let watcher_state = state.clone();
         let watcher_user = username.clone();
         tokio::spawn(async move {
-            unfollowers::check_one(&watcher_state, &watcher_user).await;
+            unfollowers::check_one_paced(watcher_state, watcher_user).await;
         });
         tracing::info!(username, "unfollower watch added");
     }
@@ -406,14 +424,10 @@ async fn get_export_comparison(
 /// the comparison against the previous upload names every unfollower.
 async fn upload_export(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Query(q): Query<ExportQuery>,
     bytes: axum::body::Bytes,
 ) -> ApiResult<Json<ExportComparison>> {
-    check_lookup_token(
-        std::env::var("LOOKUP_TOKEN").ok().as_deref(),
-        headers.get("x-lookup-token").and_then(|v| v.to_str().ok()),
-    )?;
+    // Auth already ran in `require_lookup_token`, before body extraction.
     let (followers, following) = exportdiff::parse_upload(&bytes, &q.filename)?;
     tracing::info!(
         filename = %q.filename,

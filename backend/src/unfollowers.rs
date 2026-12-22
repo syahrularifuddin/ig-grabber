@@ -229,6 +229,19 @@ pub async fn check_one(state: &AppState, username: &str) {
     }
 }
 
+/// Limits concurrent outbound profile checks to one at a time. The watcher
+/// round and the immediate checks spawned by `add` share it, so a burst of
+/// adds can't fire parallel fetches at Instagram and get the IP throttled.
+static CHECK_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// Run `check_one` through the shared gate with the same inter-check pause
+/// the watcher round uses.
+pub async fn check_one_paced(state: AppState, username: String) {
+    let _permit = CHECK_GATE.acquire().await.expect("check gate closed");
+    check_one(&state, &username).await;
+    tokio::time::sleep(STEP_PAUSE).await;
+}
+
 pub async fn run_watcher(state: AppState) {
     tokio::time::sleep(STARTUP_DELAY).await;
     loop {
