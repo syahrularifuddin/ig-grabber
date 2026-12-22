@@ -323,18 +323,20 @@ fn parse_zip(bytes: &[u8]) -> ApiResult<(FollowMap, FollowMap)> {
             break;
         }
         // Read with a hard cap so a zip bomb can't expand unbounded. Bytes
-        // read count toward the total even when the entry is then skipped —
-        // otherwise an oversized entry would leave `total` untouched and the
-        // next entry would get the full budget again.
-        let mut text = String::new();
+        // read count toward the total as soon as they are decompressed — even
+        // when the entry is then skipped for size or invalid UTF-8 — so no
+        // failure path leaves `total` untouched while an entry still consumed
+        // its full decompression budget.
+        let mut raw = Vec::new();
         let budget = (MAX_TOTAL_BYTES - total).min(MAX_ENTRY_BYTES);
-        if entry.take(budget + 1).read_to_string(&mut text).is_err() {
+        let read = entry.take(budget + 1).read_to_end(&mut raw).unwrap_or(0);
+        total += (read as u64).min(budget + 1);
+        if read as u64 > budget {
             continue;
         }
-        total += (text.len() as u64).min(budget + 1);
-        if text.len() as u64 > budget {
+        let Ok(text) = String::from_utf8(raw) else {
             continue;
-        }
+        };
         let Some(entries) = parse_entries(&text) else {
             continue;
         };
