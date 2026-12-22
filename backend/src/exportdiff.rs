@@ -19,6 +19,10 @@ const MAX_SNAPSHOTS: usize = 20;
 /// without a cap a tiny zip could expand to gigabytes (OOM DoS).
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Cap on total decompressed bytes across the whole archive: a hostile zip
+/// with hundreds of padding entries stays within one entry's cost in memory.
+const MAX_TOTAL_BYTES: u64 = 96 * 1024 * 1024;
+
 /// username -> when they started following (export's own timestamp, 0 = unknown).
 type FollowMap = BTreeMap<String, i64>;
 
@@ -111,12 +115,15 @@ impl ExportStore {
         let (followers, following) = match (followers, following) {
             (Some(f), Some(g)) => (f, g),
             (side_f, side_g) => {
-                let Some(latest) = data.snapshots.last() else {
-                    return;
-                };
+                // First upload ever, single side: store what we have — the
+                // missing side stays empty until its file arrives, and the
+                // diff only becomes meaningful once a full pair exists.
+                let latest = data.snapshots.last();
                 (
-                    side_f.unwrap_or_else(|| latest.followers.clone()),
-                    side_g.unwrap_or_else(|| latest.following.clone()),
+                    side_f
+                        .unwrap_or_else(|| latest.map_or(BTreeMap::new(), |s| s.followers.clone())),
+                    side_g
+                        .unwrap_or_else(|| latest.map_or(BTreeMap::new(), |s| s.following.clone())),
                 )
             }
         };
@@ -269,6 +276,7 @@ fn parse_zip(bytes: &[u8]) -> ApiResult<(FollowMap, FollowMap)> {
         .map_err(|e| ApiError::BadRequest(format!("couldn't open this zip file: {e}")))?;
     let mut followers: FollowMap = BTreeMap::new();
     let mut following: FollowMap = BTreeMap::new();
+    let mut total: u64 = 0;
     for i in 0..archive.len() {
         let entry = archive
             .by_index(i)
@@ -277,18 +285,19 @@ fn parse_zip(bytes: &[u8]) -> ApiResult<(FollowMap, FollowMap)> {
         if entry.is_dir() || !name.ends_with(".json") {
             continue;
         }
+        if total >= MAX_TOTAL_BYTES {
+            break;
+        }
         // Read with a hard cap so a zip bomb can't expand unbounded.
         let mut text = String::new();
-        if entry
-            .take(MAX_ENTRY_BYTES + 1)
-            .read_to_string(&mut text)
-            .is_err()
-        {
+        let budget = (MAX_TOTAL_BYTES - total).min(MAX_ENTRY_BYTES);
+        if entry.take(budget + 1).read_to_string(&mut text).is_err() {
             continue;
         }
-        if text.len() as u64 > MAX_ENTRY_BYTES {
+        if text.len() as u64 > budget {
             continue;
         }
+        total += text.len() as u64;
         let Some(entries) = parse_entries(&text) else {
             continue;
         };

@@ -95,6 +95,9 @@ export default function Home() {
   const [sidInput, setSidInput] = useState("");
   const [sidSaving, setSidSaving] = useState(false);
   const [sidMsg, setSidMsg] = useState<string | null>(null);
+  // Mirror of lookupToken for effects that must not re-run on every keystroke.
+  const lookupTokenRef = useRef(lookupToken);
+  lookupTokenRef.current = lookupToken;
 
   // Remembered per browser; storage can be unavailable (private mode).
   useEffect(() => {
@@ -120,16 +123,17 @@ export default function Home() {
       .catch(() => setSession(null));
   }, []);
 
-  // Watchlist lives in the backend — load it when the tab is opened.
+  // Watchlist lives in the backend — load it when the tab is opened. The token
+  // is read from its ref, not the state: no re-fetch storm while it is typed.
   useEffect(() => {
     if (tab !== "unfollowers") return;
-    listUnfollowers(lookupToken.trim())
+    listUnfollowers(lookupTokenRef.current.trim())
       .then(setWatched)
       .catch(() => setWatched({ watched: [] }));
-    getExportComparison(lookupToken.trim())
+    getExportComparison(lookupTokenRef.current.trim())
       .then(setExports)
       .catch(() => setExports(null));
-  }, [tab, lookupToken]);
+  }, [tab]);
 
   async function uploadExportFile(file: File) {
     setError(null);
