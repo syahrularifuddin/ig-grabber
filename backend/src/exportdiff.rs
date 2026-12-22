@@ -103,6 +103,12 @@ pub struct ExportStore {
     /// temp file. The state mutex is never held while this one is taken for
     /// writing. Arc-shared because the write runs in a spawned task.
     write_lock: std::sync::Arc<Mutex<()>>,
+    /// Monotonic sequence of the last state change, bumped under `inner`.
+    /// A spawned write carries the seq it describes and lands only if it is
+    /// still current when it reaches the front of the write queue — mutexes
+    /// order mutual exclusion, not FIFO, so the seq check is what actually
+    /// guarantees "older state can never overwrite newer state".
+    seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ExportStore {
@@ -117,6 +123,7 @@ impl ExportStore {
             path: PathBuf::from(path),
             inner: Mutex::new(data),
             write_lock: std::sync::Arc::new(Mutex::new(())),
+            seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -138,16 +145,26 @@ impl ExportStore {
         following: Option<FollowMap>,
         now: i64,
     ) {
-        let payload = {
+        let (seq, payload) = {
             let mut data = self.inner.lock().expect("export lock poisoned");
             self.apply(followers, following, now, &mut data);
-            data.clone()
+            self.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let seq = self.seq.load(std::sync::atomic::Ordering::SeqCst);
+            (seq, data.clone())
         };
         let write_lock = self.write_lock.clone();
+        let seq_counter = self.seq.clone();
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
             let _slot = write_lock.lock().expect("write lock poisoned");
-            Self::write(&path, &payload);
+            // Re-check under the write lock: a newer change may have bumped
+            // the seq while we waited for the slot. Writing anyway would let
+            // older state overwrite newer state on disk. The store's seq is
+            // only ever >= this write's seq, so equality means nothing newer
+            // has been produced.
+            if seq_counter.load(std::sync::atomic::Ordering::SeqCst) == seq {
+                Self::write(&path, &payload);
+            }
         });
     }
 
@@ -642,6 +659,7 @@ mod tests {
             path: dir.join("exports.json"),
             inner: Mutex::new(ExportData::default()),
             write_lock: std::sync::Arc::new(Mutex::new(())),
+            seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         std::fs::remove_dir_all(&dir).ok();
         store
