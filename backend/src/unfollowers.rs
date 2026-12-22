@@ -57,6 +57,12 @@ pub struct Store {
     /// Serializes disk writes end-to-end so saves never race each other or
     /// share the temp file. Arc-shared because a write runs in a spawned task.
     write_lock: std::sync::Arc<Mutex<()>>,
+    /// Monotonic sequence of the last state change, bumped under `inner`.
+    /// A spawned write carries the seq it describes and lands only if it is
+    /// still current when it reaches the front of the write queue — mutexes
+    /// order mutual exclusion, not FIFO, so the seq check is what prevents
+    /// an older snapshot from overwriting a newer one on disk.
+    seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Store {
@@ -71,6 +77,7 @@ impl Store {
             path: PathBuf::from(path),
             inner: Mutex::new(data),
             write_lock: std::sync::Arc::new(Mutex::new(())),
+            seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -88,7 +95,7 @@ impl Store {
             last_error: None,
             events: Vec::new(),
         });
-        self.spawn_save(&data);
+        self.spawn_save(data.clone());
         true
     }
 
@@ -98,7 +105,7 @@ impl Store {
         data.users.retain(|u| u.username != username);
         let removed = data.users.len() != before;
         if removed {
-            self.spawn_save(&data);
+            self.spawn_save(data.clone());
         }
         removed
     }
@@ -134,15 +141,23 @@ impl Store {
     /// Fire-and-forget persistence: serialize + write a clone on the blocking
     /// pool so disk I/O never stalls a tokio worker. Saves are serialized
     /// through a shared write lock held across the whole write — concurrent
-    /// saves can never race each other or share the temp file, and every
-    /// completed write carries the full store state captured under the state
-    /// lock (possibly a slightly older state than memory, never a mix).
-    fn spawn_save(&self, data: &StoreData) {
+    /// saves can never race each other or share the temp file — and each
+    /// carries the seq of the state it describes: the write re-checks the seq
+    /// under the write lock and skips itself if a newer change was produced,
+    /// so an older snapshot can never overwrite a newer one on disk.
+    fn spawn_save(&self, payload: StoreData) {
         let path = self.path.clone();
         let write_lock = self.write_lock.clone();
-        let payload = data.clone();
+        let seq_counter = self.seq.clone();
+        let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         tokio::task::spawn_blocking(move || {
             let _slot = write_lock.lock().expect("write lock poisoned");
+            // Re-check under the write lock: a newer change may have bumped
+            // the seq while we waited for the slot; writing would overwrite
+            // newer state with older state.
+            if seq_counter.load(std::sync::atomic::Ordering::SeqCst) != seq {
+                return;
+            }
             let json = match serde_json::to_string_pretty(&payload) {
                 Ok(json) => json,
                 Err(_) => return,
@@ -166,7 +181,7 @@ impl Store {
             return None;
         }
         let event = apply_check(user, count, now);
-        self.spawn_save(&guard);
+        self.spawn_save(guard.clone());
         event
     }
 
@@ -177,7 +192,7 @@ impl Store {
         };
         user.last_error = Some(msg.to_string());
         user.last_checked = Some(now);
-        self.spawn_save(&guard);
+        self.spawn_save(guard.clone());
     }
 }
 

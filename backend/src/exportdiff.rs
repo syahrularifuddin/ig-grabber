@@ -647,6 +647,8 @@ mod tests {
 
     /// A store pointed at a throwaway temp path. `inner` starts empty — the
     /// temp file is not re-read — so seed through `add` in the test itself.
+    /// The dir is left in place for the duration of the test: `save` writes
+    /// into it, and a warn-only failure would silently pass every assertion.
     fn temp_store() -> ExportStore {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -655,14 +657,12 @@ mod tests {
             .join(format!("ig-exports-test-{}", std::process::id()))
             .join(format!("{n}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let store = ExportStore {
+        ExportStore {
             path: dir.join("exports.json"),
             inner: Mutex::new(ExportData::default()),
             write_lock: std::sync::Arc::new(Mutex::new(())),
             seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        };
-        std::fs::remove_dir_all(&dir).ok();
-        store
+        }
     }
 
     #[test]
