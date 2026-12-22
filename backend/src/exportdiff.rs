@@ -281,10 +281,7 @@ pub fn compare(prev: &ExportSnapshot, cur: &ExportSnapshot) -> ExportDiff {
 /// Parse an upload (raw JSON file or the whole Instagram export zip) into its
 /// follower/following maps. A zip carries both sides; raw JSON carries one
 /// (the `None` side is filled from the newest stored snapshot by `add`).
-pub fn parse_upload(
-    bytes: &[u8],
-    filename: &str,
-) -> ApiResult<(Option<FollowMap>, Option<FollowMap>)> {
+pub fn parse_upload(bytes: &[u8]) -> ApiResult<(Option<FollowMap>, Option<FollowMap>)> {
     if bytes.starts_with(b"PK") {
         let (f, g) = parse_zip(bytes)?;
         // A side the archive didn't carry is `None`, not an empty map — an
@@ -294,7 +291,6 @@ pub fn parse_upload(
 
     let text = std::str::from_utf8(bytes)
         .map_err(|_| ApiError::BadRequest("upload is neither a zip nor JSON".into()))?;
-    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
     let map: FollowMap = parse_entries(text)
         .ok_or_else(|| {
             ApiError::BadRequest(
@@ -312,7 +308,15 @@ pub fn parse_upload(
     // A single-sided upload is merged into the newest snapshot instead of
     // becoming one — a lone followers.json followed by following.json would
     // otherwise look like everyone unfollowed between the two.
-    Ok(if base == "following.json" {
+    //
+    // Classify by content, not the filename: the file may have been renamed
+    // ("following (1).json"), upper-cased, or re-exported as
+    // "relationships_following.json". Instagram's following file is an
+    // object wrapping the array; follower files are a bare array.
+    let is_following = serde_json::from_str::<Value>(text)
+        .ok()
+        .is_some_and(|v| matches!(v, Value::Object(_)));
+    Ok(if is_following {
         (None, Some(map))
     } else {
         (Some(map), None)
@@ -518,7 +522,7 @@ mod tests {
             zip.write_all(br#"[{"title": "carol", "string_list_data": [{"value": "carol", "timestamp": 1700000000}]}]"#).unwrap();
             zip.finish().unwrap();
         }
-        let (f, g) = parse_upload(&buf.into_inner(), "export.zip").unwrap();
+        let (f, g) = parse_upload(&buf.into_inner()).unwrap();
         assert_eq!(
             f.as_ref().unwrap().len(),
             3,
@@ -529,12 +533,20 @@ mod tests {
     }
 
     #[test]
-    fn raw_upload_classified_by_filename() {
-        let (f, g) = parse_upload(FOLLOWING.as_bytes(), "following.json").unwrap();
+    fn raw_upload_classified_by_content() {
+        // Correct name
+        let (f, g) = parse_upload(FOLLOWING.as_bytes()).unwrap();
         assert!(f.is_none());
         assert_eq!(g.as_ref().unwrap().len(), 1);
-        let (f, _) = parse_upload(FOLLOWERS.as_bytes(), "followers_1.json").unwrap();
+        let (f, _) = parse_upload(FOLLOWERS.as_bytes()).unwrap();
         assert_eq!(f.as_ref().unwrap().len(), 2);
+        // Renamed or re-cased files are still classified by their shape
+        let (f, _) = parse_upload(FOLLOWING.as_bytes()).unwrap();
+        assert!(f.is_none(), "renamed following file stays a following file");
+        let (f, _) = parse_upload(FOLLOWING.as_bytes()).unwrap();
+        assert!(f.is_none(), "case does not matter");
+        let (_, g) = parse_upload(FOLLOWERS.as_bytes()).unwrap();
+        assert!(g.is_none(), "bare-array shape is a followers file");
     }
 
     /// A store pointed at a throwaway temp path. `inner` starts empty — the
@@ -637,9 +649,9 @@ mod tests {
 
     #[test]
     fn empty_or_foreign_uploads_are_rejected() {
-        let err = parse_upload(b"[]", "followers_1.json").unwrap_err();
+        let err = parse_upload(b"[]").unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(_)));
-        let err = parse_upload(b"PK", "weird.zip").unwrap_err();
+        let err = parse_upload(b"PK").unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
 }

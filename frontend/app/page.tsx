@@ -1261,7 +1261,10 @@ function IconExport() {
 }
 
 /** Name-list comparison of the two most recent export snapshots. */
+const DIFF_SECTION_CAP = 200;
+
 function ExportDiffView({ diff }: { diff: ExportDiff }) {
+  const [expanded, setExpanded] = useState(false);
   const date = (ts: number) => new Date(ts * 1000).toLocaleString();
   const sections: { title: string; entries: ExportName[] }[] = [
     { title: "Unfollowed you", entries: diff.unfollowers },
@@ -1289,7 +1292,7 @@ function ExportDiffView({ diff }: { diff: ExportDiff }) {
               {s.title} · {s.entries.length}
             </h4>
             <ul className="follow-list">
-              {s.entries.map((n) => (
+              {(expanded ? s.entries : s.entries.slice(0, DIFF_SECTION_CAP)).map((n) => (
                 <li key={n.username} className="author-row">
                   <a
                     className="author-name"
@@ -1307,6 +1310,11 @@ function ExportDiffView({ diff }: { diff: ExportDiff }) {
                 </li>
               ))}
             </ul>
+            {s.entries.length > DIFF_SECTION_CAP && (
+              <button type="button" className="btn ghost" onClick={() => setExpanded(true)}>
+                Show all {s.entries.length}
+              </button>
+            )}
           </div>
         ))
       )}

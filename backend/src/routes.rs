@@ -441,7 +441,7 @@ async fn upload_export(
     bytes: axum::body::Bytes,
 ) -> ApiResult<Json<ExportComparison>> {
     // Auth already ran in `require_lookup_token`, before body extraction.
-    let (followers, following) = exportdiff::parse_upload(&bytes, &q.filename)?;
+    let (followers, following) = exportdiff::parse_upload(&bytes)?;
     tracing::info!(
         filename = %q.filename,
         followers = followers.as_ref().map_or(0, |m| m.len()),
