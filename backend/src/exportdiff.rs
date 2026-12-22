@@ -13,6 +13,11 @@ use crate::error::{ApiError, ApiResult};
 
 /// Keep every comparison usable; exports older than the 20 most recent are dropped.
 const MAX_SNAPSHOTS: usize = 20;
+/// Bound on total stored names across all snapshots: a handful of huge
+/// exports could otherwise hold hundreds of thousands of entries in RAM and
+/// re-serialize them on every upload. The diff only ever needs the newest
+/// pair, so the oldest snapshots are dropped first.
+const MAX_STORED_ENTRIES: usize = 1_000_000;
 
 /// Cap on decompressed bytes per archive entry. Instagram's follower/following
 /// JSON files are a few MB at most; anything larger is a hostile upload, and
@@ -164,9 +169,17 @@ impl ExportStore {
                 }
             }
         }
-        if data.snapshots.len() > MAX_SNAPSHOTS {
-            let keep = data.snapshots.len() - MAX_SNAPSHOTS;
-            data.snapshots.drain(..keep);
+        // Drop oldest snapshots until both bounds hold. The diff only ever
+        // compares the newest pair, so losing old snapshots costs nothing.
+        while data.snapshots.len() > MAX_SNAPSHOTS
+            || data
+                .snapshots
+                .iter()
+                .map(|s| s.followers.len() + s.following.len())
+                .sum::<usize>()
+                > MAX_STORED_ENTRIES
+        {
+            data.snapshots.remove(0);
         }
         self.save(&data);
     }

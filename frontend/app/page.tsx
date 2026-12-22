@@ -130,12 +130,20 @@ export default function Home() {
   useEffect(() => {
     if (tab !== "unfollowers") return;
     const timer = setTimeout(() => {
+      // Errors are surfaced, not swallowed: a wrong token or a disabled
+      // LOOKUP_TOKEN must not look like an empty watchlist.
       listUnfollowers(lookupTokenRef.current.trim())
         .then(setWatched)
-        .catch(() => setWatched({ watched: [] }));
+        .catch((e) => {
+          setWatched({ watched: [] });
+          setError(e instanceof Error ? e.message : String(e));
+        });
       getExportComparison(lookupTokenRef.current.trim())
         .then(setExports)
-        .catch(() => setExports(null));
+        .catch((e) => {
+          setExports(null);
+          setError(e instanceof Error ? e.message : String(e));
+        });
     }, 600);
     return () => clearTimeout(timer);
   }, [tab, lookupToken]);

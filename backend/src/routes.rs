@@ -361,6 +361,13 @@ async fn add_unfollower(
     )?;
     let username = sanitize_username(&body.username)
         .ok_or_else(|| ApiError::BadRequest("invalid username".into()))?;
+    // Reserved: the path segment is taken by the export-upload route, so a
+    // watch on it could never be removed again.
+    if username.eq_ignore_ascii_case("export") {
+        return Err(ApiError::BadRequest(
+            "'export' is a reserved name and cannot be watched".into(),
+        ));
+    }
     if state.unfollowers.add(&username, unfollowers::now_unix()) {
         let watcher_state = state.clone();
         let watcher_user = username.clone();
