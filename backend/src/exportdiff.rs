@@ -98,6 +98,13 @@ struct ExportData {
 pub struct ExportStore {
     path: PathBuf,
     inner: Mutex<ExportData>,
+    /// Serializes state updates so a write's generation is taken atomically
+    /// with the state it describes.
+    write_lock: Mutex<u64>,
+    /// Highest generation that has landed on disk. A pending write with a
+    /// generation <= this one is skipped: a newer clone already won, so an
+    /// older one must never overwrite it. Arc-shared with the blocking task.
+    landed: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ExportStore {
@@ -111,6 +118,8 @@ impl ExportStore {
         Self {
             path: PathBuf::from(path),
             inner: Mutex::new(data),
+            write_lock: Mutex::new(0),
+            landed: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -122,20 +131,25 @@ impl ExportStore {
     ///
     /// The in-memory update is synchronous; serialization and the disk write
     /// are offloaded to the blocking pool, so a large store never stalls a
-    /// tokio worker thread. The write serializes a clone taken under the lock.
+    /// tokio worker thread. Writes are ordered through `write_lock`: each
+    /// write takes its generation under the locks and only lands if it is
+    /// still the latest, so an older clone can never overwrite a newer one.
     pub async fn add_async(
         &self,
         followers: Option<FollowMap>,
         following: Option<FollowMap>,
         now: i64,
     ) {
-        let payload = {
+        let (generation, payload) = {
+            let mut guard = self.write_lock.lock().expect("write lock poisoned");
             let mut data = self.inner.lock().expect("export lock poisoned");
             self.apply(followers, following, now, &mut data);
-            data.clone()
+            *guard += 1;
+            (*guard, data.clone())
         };
+        let landed = self.landed.clone();
         let path = self.path.clone();
-        tokio::task::spawn_blocking(move || Self::write(&path, &payload))
+        tokio::task::spawn_blocking(move || Self::write_gen(&path, payload, generation, &landed))
             .await
             .expect("blocking task panicked");
     }
@@ -258,9 +272,20 @@ impl ExportStore {
     }
 
     /// Static write used by `add_async`: serialize a store snapshot and land
-    /// it with temp-file + atomic rename.
-    fn write(path: &std::path::Path, data: &ExportData) {
-        let json = match serde_json::to_string_pretty(data) {
+    /// it with temp-file + atomic rename. A generation that is no longer the
+    /// latest loses to the newer write that already landed — older state can
+    /// never overwrite newer state on disk.
+    fn write_gen(
+        path: &std::path::Path,
+        data: ExportData,
+        generation: u64,
+        landed: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) {
+        use std::sync::atomic::Ordering;
+        if landed.load(Ordering::SeqCst) >= generation {
+            return;
+        }
+        let json = match serde_json::to_string_pretty(&data) {
             Ok(json) => json,
             Err(e) => {
                 tracing::warn!("could not serialize export store: {e}");
@@ -272,6 +297,7 @@ impl ExportStore {
         {
             tracing::warn!("could not persist export snapshots: {e}");
         }
+        landed.fetch_max(generation, Ordering::SeqCst);
     }
 }
 
@@ -304,8 +330,20 @@ pub fn compare(prev: &ExportSnapshot, cur: &ExportSnapshot) -> ExportDiff {
         (gone, appeared)
     };
 
-    let (unfollowers, new_followers) = diff_map(&prev.followers, &cur.followers);
-    let (i_unfollowed, i_newly_followed) = diff_map(&prev.following, &cur.following);
+    // A side that was never observed (empty map on either snapshot) yields no
+    // diff — treating the empty half as truth would report everyone as
+    // appeared or vanished, fabricating events the exports never showed.
+    let (unfollowers, new_followers) = if prev.followers.is_empty() || cur.followers.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        diff_map(&prev.followers, &cur.followers)
+    };
+    let (i_unfollowed, i_newly_followed) = if prev.following.is_empty() || cur.following.is_empty()
+    {
+        (Vec::new(), Vec::new())
+    } else {
+        diff_map(&prev.following, &cur.following)
+    };
     // Only meaningful once a followers snapshot exists: with an empty
     // followers side every followed account would read as "doesn't follow
     // back", which is noise, not signal.
@@ -608,11 +646,18 @@ mod tests {
     /// A store pointed at a throwaway temp path. `inner` starts empty — the
     /// temp file is not re-read — so seed through `add` in the test itself.
     fn temp_store() -> ExportStore {
-        let dir = std::env::temp_dir().join(format!("ig-exports-test-{}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir()
+            .join(format!("ig-exports-test-{}", std::process::id()))
+            .join(format!("{n}"));
         std::fs::create_dir_all(&dir).unwrap();
         let store = ExportStore {
             path: dir.join("exports.json"),
             inner: Mutex::new(ExportData::default()),
+            write_lock: Mutex::new(0),
+            landed: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         std::fs::remove_dir_all(&dir).ok();
         store
