@@ -119,8 +119,42 @@ impl ExportStore {
     /// the newest snapshot when that side is still empty, and otherwise
     /// starts a new snapshot with the missing side carried over — so partial
     /// uploads never fabricate a diff against an empty half.
+    ///
+    /// The in-memory update is synchronous; serialization and the disk write
+    /// are offloaded to the blocking pool, so a large store never stalls a
+    /// tokio worker thread. The write serializes a clone taken under the lock.
+    pub async fn add_async(
+        &self,
+        followers: Option<FollowMap>,
+        following: Option<FollowMap>,
+        now: i64,
+    ) {
+        let payload = {
+            let mut data = self.inner.lock().expect("export lock poisoned");
+            self.apply(followers, following, now, &mut data);
+            data.clone()
+        };
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || Self::write(&path, &payload))
+            .await
+            .expect("blocking task panicked");
+    }
+
+    /// Synchronous variant used by tests (the async handler uses `add_async`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn add(&self, followers: Option<FollowMap>, following: Option<FollowMap>, now: i64) {
         let mut data = self.inner.lock().expect("export lock poisoned");
+        self.apply(followers, following, now, &mut data);
+        self.save(&data);
+    }
+
+    fn apply(
+        &self,
+        followers: Option<FollowMap>,
+        following: Option<FollowMap>,
+        now: i64,
+        data: &mut ExportData,
+    ) {
         match (followers, following) {
             (Some(f), Some(g)) => data.snapshots.push(ExportSnapshot {
                 uploaded_at: now,
@@ -186,7 +220,6 @@ impl ExportStore {
         {
             data.snapshots.remove(0);
         }
-        self.save(&data);
     }
 
     /// Snapshot metadata plus the diff of the last two, taken under one lock
@@ -205,8 +238,9 @@ impl ExportStore {
         (snapshots, diff)
     }
 
-    /// Same temp-file + atomic rename as `unfollowers::Store::save`, under the
-    /// state lock so concurrent uploads can never interleave writes.
+    /// Serialize + write. Called from `add` (synchronously, tests) and from
+    /// `add_async` (on the blocking pool) — never while the state lock is
+    /// held, so the lock is never held across disk I/O.
     fn save(&self, data: &ExportData) {
         let json = match serde_json::to_string_pretty(data) {
             Ok(json) => json,
@@ -218,6 +252,23 @@ impl ExportStore {
         let tmp = self.path.with_extension("json.tmp");
         if let Err(e) =
             std::fs::write(&tmp, json + "\n").and_then(|()| std::fs::rename(&tmp, &self.path))
+        {
+            tracing::warn!("could not persist export snapshots: {e}");
+        }
+    }
+
+    /// Static write used by `add_async`: serialize a store snapshot and land
+    /// it with temp-file + atomic rename.
+    fn write(path: &std::path::Path, data: &ExportData) {
+        let json = match serde_json::to_string_pretty(data) {
+            Ok(json) => json,
+            Err(e) => {
+                tracing::warn!("could not serialize export store: {e}");
+                return;
+            }
+        };
+        let tmp = path.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, json + "\n").and_then(|()| std::fs::rename(&tmp, path))
         {
             tracing::warn!("could not persist export snapshots: {e}");
         }

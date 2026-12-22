@@ -448,7 +448,8 @@ async fn upload_export(
     );
     state
         .exports
-        .add(followers, following, unfollowers::now_unix());
+        .add_async(followers, following, unfollowers::now_unix())
+        .await;
     Ok(Json(export_response(&state)))
 }
 
