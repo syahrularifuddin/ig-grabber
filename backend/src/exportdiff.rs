@@ -139,7 +139,9 @@ impl ExportStore {
                     if let Some(g) = side_g {
                         latest.following = g;
                     }
-                    latest.uploaded_at = now;
+                    // Keep the original `uploaded_at`: it is the moment the
+                    // export was first stored, and shifting it would move the
+                    // diff dates shown in the UI.
                 } else {
                     // Newest already has both sides (or this is the first
                     // snapshot): carry the missing side over so the snapshot
@@ -320,16 +322,19 @@ fn parse_zip(bytes: &[u8]) -> ApiResult<(FollowMap, FollowMap)> {
         if total >= MAX_TOTAL_BYTES {
             break;
         }
-        // Read with a hard cap so a zip bomb can't expand unbounded.
+        // Read with a hard cap so a zip bomb can't expand unbounded. Bytes
+        // read count toward the total even when the entry is then skipped —
+        // otherwise an oversized entry would leave `total` untouched and the
+        // next entry would get the full budget again.
         let mut text = String::new();
         let budget = (MAX_TOTAL_BYTES - total).min(MAX_ENTRY_BYTES);
         if entry.take(budget + 1).read_to_string(&mut text).is_err() {
             continue;
         }
+        total += (text.len() as u64).min(budget + 1);
         if text.len() as u64 > budget {
             continue;
         }
-        total += text.len() as u64;
         let Some(entries) = parse_entries(&text) else {
             continue;
         };
