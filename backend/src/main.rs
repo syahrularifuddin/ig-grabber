@@ -19,33 +19,8 @@ async fn main() {
         )
         .init();
 
-    // Fail fast when persistence cannot work: a missing or root-owned volume
-    // would otherwise silently drop every watch-history/save with only a log
-    // warning (uid 65534 must own the mounted directory).
-    for var in ["UNFOLLOWERS_FILE", "EXPORTS_FILE"] {
-        if let Some(dir) = std::env::var(var)
-            .ok()
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf()))
-            .filter(|d| !d.as_os_str().is_empty())
-        {
-            if !dir.is_dir() {
-                panic!(
-                    "{var} directory {dir:?} does not exist — create it on the host and chown it to uid 65534 (see deploy/compose.yaml)"
-                );
-            }
-            // Real writability probe: running as nobody, access() lies less than a mode check.
-            let probe = dir.join(".write-probe");
-            if std::fs::write(&probe, b"ok").is_err() {
-                panic!(
-                    "{var} directory {dir:?} is not writable by uid 65534 — on the host run: sudo chown -R 65534:65534 {dir:?}"
-                );
-            }
-            let _ = std::fs::remove_file(&probe);
-        }
-    }
-
     let state = config::AppState::new();
+    check_persistence_dirs();
     let port = state.port;
 
     // Anonymous unfollower watch — checks every watched username on a loop.
@@ -66,4 +41,33 @@ async fn main() {
         .expect("failed to bind port");
     tracing::info!("ig-backend listening on http://0.0.0.0:{port}");
     axum::serve(listener, app).await.expect("server error");
+}
+
+/// Fail fast when persistence cannot work: a missing or root-owned volume
+/// would otherwise silently drop every save with only a log warning. Runs
+/// after `load_dotenv()` so `.env`-supplied paths are checked too, and only
+/// guards configured absolute paths (a relative default just uses the cwd).
+fn check_persistence_dirs() {
+    for var in ["UNFOLLOWERS_FILE", "EXPORTS_FILE"] {
+        if let Some(dir) = std::env::var(var)
+            .ok()
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf()))
+            .filter(|d| d.is_absolute())
+        {
+            if !dir.is_dir() {
+                panic!(
+                    "{var} directory {dir:?} does not exist — create it on the host and chown it to uid 65534 (see deploy/compose.yaml)"
+                );
+            }
+            // Real writability probe: running as nobody, access() can lie.
+            let probe = dir.join(".write-probe");
+            if std::fs::write(&probe, b"ok").is_err() {
+                panic!(
+                    "{var} directory {dir:?} is not writable by uid 65534 — on the host run: sudo chown -R 65534:65534 {dir:?}"
+                );
+            }
+            let _ = std::fs::remove_file(&probe);
+        }
+    }
 }

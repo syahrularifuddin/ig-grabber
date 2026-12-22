@@ -414,8 +414,8 @@ async fn upload_export(
     let (followers, following) = exportdiff::parse_upload(&bytes, &q.filename)?;
     tracing::info!(
         filename = %q.filename,
-        followers = followers.len(),
-        following = following.len(),
+        followers = followers.as_ref().map_or(0, |m| m.len()),
+        following = following.as_ref().map_or(0, |m| m.len()),
         "export snapshot uploaded"
     );
     state

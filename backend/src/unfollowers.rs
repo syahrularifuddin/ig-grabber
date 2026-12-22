@@ -18,6 +18,10 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const STEP_PAUSE: Duration = Duration::from_secs(3);
 /// First round: shortly after startup, late enough that the server is up.
 const STARTUP_DELAY: Duration = Duration::from_secs(30);
+/// Minimum spacing between two checks of the same username: an immediate
+/// first check after `add` must not race the watcher round into recording a
+/// bogus drop from two slightly different reads.
+const MIN_RECHECK_SECS: i64 = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnfollowEvent {
@@ -105,6 +109,17 @@ impl Store {
         data.users.clone()
     }
 
+    /// When this username was last checked, if it is being watched.
+    pub fn last_checked(&self, username: &str) -> Option<i64> {
+        self.inner
+            .lock()
+            .expect("unfollowers lock poisoned")
+            .users
+            .iter()
+            .find(|u| u.username == username)
+            .and_then(|u| u.last_checked)
+    }
+
     /// Record a count reading. Returns the drop event when the count went
     /// down since the previous reading.
     pub fn record(&self, username: &str, count: u64, now: i64) -> Option<UnfollowEvent> {
@@ -167,8 +182,18 @@ fn apply_check(user: &mut WatchedUser, count: u64, now: i64) -> Option<UnfollowE
 }
 
 /// One anonymous check: read the public profile, note the follower count,
-/// record a drop when the count went down since the last check.
+/// record a drop when the count went down since the last check. Skips users
+/// already checked seconds ago, so an immediate first check on `add` can't
+/// race the watcher round into recording a spurious drop.
 pub async fn check_one(state: &AppState, username: &str) {
+    if let Some(checked) = state
+        .unfollowers
+        .last_checked(username)
+        .filter(|&at| now_unix() - at < MIN_RECHECK_SECS)
+    {
+        tracing::debug!(username, checked, "skipping fresh check");
+        return;
+    }
     let now = now_unix();
     match profile::fetch_profile(&state.http, username).await {
         Ok(p) => match p.followers {

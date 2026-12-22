@@ -103,8 +103,23 @@ impl ExportStore {
         }
     }
 
-    pub fn add(&self, followers: FollowMap, following: FollowMap, now: i64) {
+    /// Add a snapshot; `None` sides are filled from the newest existing
+    /// snapshot (single-sided raw-JSON upload), and an upload that adds
+    /// nothing new creates no snapshot at all.
+    pub fn add(&self, followers: Option<FollowMap>, following: Option<FollowMap>, now: i64) {
         let mut data = self.inner.lock().expect("export lock poisoned");
+        let (followers, following) = match (followers, following) {
+            (Some(f), Some(g)) => (f, g),
+            (side_f, side_g) => {
+                let Some(latest) = data.snapshots.last() else {
+                    return;
+                };
+                (
+                    side_f.unwrap_or_else(|| latest.followers.clone()),
+                    side_g.unwrap_or_else(|| latest.following.clone()),
+                )
+            }
+        };
         data.snapshots.push(ExportSnapshot {
             uploaded_at: now,
             followers,
@@ -209,10 +224,15 @@ pub fn compare(prev: &ExportSnapshot, cur: &ExportSnapshot) -> ExportDiff {
 }
 
 /// Parse an upload (raw JSON file or the whole Instagram export zip) into its
-/// follower/following maps.
-pub fn parse_upload(bytes: &[u8], filename: &str) -> ApiResult<(FollowMap, FollowMap)> {
+/// follower/following maps. A zip carries both sides; raw JSON carries one
+/// (the `None` side is filled from the newest stored snapshot by `add`).
+pub fn parse_upload(
+    bytes: &[u8],
+    filename: &str,
+) -> ApiResult<(Option<FollowMap>, Option<FollowMap>)> {
     if bytes.starts_with(b"PK") {
-        return parse_zip(bytes);
+        let (f, g) = parse_zip(bytes)?;
+        return Ok((Some(f), Some(g)));
     }
 
     let text = std::str::from_utf8(bytes)
@@ -232,10 +252,13 @@ pub fn parse_upload(bytes: &[u8], filename: &str) -> ApiResult<(FollowMap, Follo
             "this file has no follower/following entries in it".into(),
         ));
     }
+    // A single-sided upload is merged into the newest snapshot instead of
+    // becoming one — a lone followers.json followed by following.json would
+    // otherwise look like everyone unfollowed between the two.
     Ok(if base == "following.json" {
-        (FollowMap::new(), map)
+        (None, Some(map))
     } else {
-        (map, FollowMap::new())
+        (Some(map), None)
     })
 }
 
@@ -429,18 +452,63 @@ mod tests {
             zip.finish().unwrap();
         }
         let (f, g) = parse_upload(&buf.into_inner(), "export.zip").unwrap();
-        assert_eq!(f.len(), 3, "split parts merge, follow-back subset ignored");
-        assert_eq!(f["zoe"], 1_702_222_222);
-        assert_eq!(g.len(), 1);
+        assert_eq!(
+            f.as_ref().unwrap().len(),
+            3,
+            "split parts merge, follow-back subset ignored"
+        );
+        assert_eq!(f.as_ref().unwrap()["zoe"], 1_702_222_222);
+        assert_eq!(g.as_ref().unwrap().len(), 1);
     }
 
     #[test]
     fn raw_upload_classified_by_filename() {
         let (f, g) = parse_upload(FOLLOWING.as_bytes(), "following.json").unwrap();
-        assert!(f.is_empty());
-        assert_eq!(g.len(), 1);
+        assert!(f.is_none());
+        assert_eq!(g.as_ref().unwrap().len(), 1);
         let (f, _) = parse_upload(FOLLOWERS.as_bytes(), "followers_1.json").unwrap();
-        assert_eq!(f.len(), 2);
+        assert_eq!(f.as_ref().unwrap().len(), 2);
+    }
+
+    /// A store pointed at a throwaway temp path. `inner` starts empty — the
+    /// temp file is not re-read — so seed through `add` in the test itself.
+    fn temp_store() -> ExportStore {
+        let dir = std::env::temp_dir().join(format!("ig-exports-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ExportStore {
+            path: dir.join("exports.json"),
+            inner: Mutex::new(ExportData::default()),
+        };
+        std::fs::remove_dir_all(&dir).ok();
+        store
+    }
+
+    #[test]
+    fn single_sided_uploads_merge_into_latest_snapshot() {
+        let store = temp_store();
+        // Seed one full snapshot, as a zip upload would.
+        store.add(
+            Some([("alice".to_string(), 1)].into_iter().collect()),
+            Some([("bob".to_string(), 2)].into_iter().collect()),
+            10,
+        );
+        // A later single-sided raw-JSON upload must merge, not fork a snapshot
+        // whose missing side would read as "everyone unfollowed".
+        store.add(
+            None,
+            Some([("carl".to_string(), 3)].into_iter().collect()),
+            20,
+        );
+        let snaps = store.comparison();
+        assert_eq!(
+            snaps.len(),
+            2,
+            "merged into the latest snapshot, not forked with an empty side"
+        );
+        assert_eq!(snaps[0].followers, 1, "seed snapshot keeps both sides");
+        assert_eq!(snaps[0].following, 1);
+        assert_eq!(snaps[1].following, 1, "uploaded side replaces the old one");
+        assert_eq!(snaps[1].followers, 1, "missing side copied from the seed");
     }
 
     #[test]
