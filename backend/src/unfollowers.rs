@@ -248,9 +248,8 @@ pub async fn run_watcher(state: AppState) {
         let names = state.unfollowers.usernames();
         if !names.is_empty() {
             tracing::info!(count = names.len(), "unfollower watch round");
-            for name in &names {
-                check_one(&state, name).await;
-                tokio::time::sleep(STEP_PAUSE).await;
+            for name in names {
+                check_one_paced(state.clone(), name).await;
             }
         }
         tokio::time::sleep(CHECK_INTERVAL).await;

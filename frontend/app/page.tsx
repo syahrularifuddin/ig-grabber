@@ -123,17 +123,22 @@ export default function Home() {
       .catch(() => setSession(null));
   }, []);
 
-  // Watchlist lives in the backend — load it when the tab is opened. The token
-  // is read from its ref, not the state: no re-fetch storm while it is typed.
+  // Watchlist lives in the backend — load it when the tab is opened, and
+  // reload (debounced) once the token settles: typing must not fire a request
+  // per keystroke, but a token entered after the tab was opened must refresh
+  // the view.
   useEffect(() => {
     if (tab !== "unfollowers") return;
-    listUnfollowers(lookupTokenRef.current.trim())
-      .then(setWatched)
-      .catch(() => setWatched({ watched: [] }));
-    getExportComparison(lookupTokenRef.current.trim())
-      .then(setExports)
-      .catch(() => setExports(null));
-  }, [tab]);
+    const timer = setTimeout(() => {
+      listUnfollowers(lookupTokenRef.current.trim())
+        .then(setWatched)
+        .catch(() => setWatched({ watched: [] }));
+      getExportComparison(lookupTokenRef.current.trim())
+        .then(setExports)
+        .catch(() => setExports(null));
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [tab, lookupToken]);
 
   async function uploadExportFile(file: File) {
     setError(null);
