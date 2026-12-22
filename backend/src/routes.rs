@@ -41,7 +41,10 @@ pub fn router() -> Router<AppState> {
             "/api/unfollowers/export",
             get(get_export_comparison)
                 .post(upload_export)
-                .layer(axum::extract::DefaultBodyLimit::max(200_000_000)),
+                // Uploads are buffered in memory; 32 MB covers any real
+                // Instagram followers/following export (a few MB) with headroom
+                // while bounding what one request can allocate.
+                .layer(axum::extract::DefaultBodyLimit::max(32_000_000)),
         )
         .route("/api/session", get(get_session).post(update_session))
         .route("/download", get(download))

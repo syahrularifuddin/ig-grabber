@@ -121,10 +121,20 @@ impl Store {
     }
 
     /// Record a count reading. Returns the drop event when the count went
-    /// down since the previous reading.
+    /// down since the previous reading. The freshness check happens under the
+    /// same lock as the update, so two overlapping checks of the same user
+    /// (immediate check on `add` racing the watcher round) can never both
+    /// apply — the stale one is dropped instead of compared against the
+    /// other's fresh reading.
     pub fn record(&self, username: &str, count: u64, now: i64) -> Option<UnfollowEvent> {
         let mut guard = self.inner.lock().expect("unfollowers lock poisoned");
         let user = guard.users.iter_mut().find(|u| u.username == username)?;
+        if user
+            .last_checked
+            .is_some_and(|at| now - at < MIN_RECHECK_SECS)
+        {
+            return None;
+        }
         let event = apply_check(user, count, now);
         self.save(&guard);
         event
