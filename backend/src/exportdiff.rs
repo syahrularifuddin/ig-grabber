@@ -148,8 +148,10 @@ impl ExportStore {
         let (seq, payload) = {
             let mut data = self.inner.lock().expect("export lock poisoned");
             self.apply(followers, following, now, &mut data);
-            self.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let seq = self.seq.load(std::sync::atomic::Ordering::SeqCst);
+            // fetch_add's return value IS this change's seq. A separate load
+            // could observe another upload's bump and both writes would carry
+            // the same seq, letting the stale one overwrite the newer one.
+            let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             (seq, data.clone())
         };
         let write_lock = self.write_lock.clone();
